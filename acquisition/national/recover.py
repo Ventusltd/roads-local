@@ -50,7 +50,7 @@ def ledger(wanted, found, target):
         db.execute("CREATE TABLE found AS SELECT DISTINCT object_id FROM read_csv(?, header=true, columns={'object_id':'VARCHAR'})", [str(found)])
         db.execute("CREATE TABLE reconciled AS SELECT w.object_id, f.object_id IS NOT NULL AS found_in_original FROM wanted w LEFT JOIN found f USING(object_id)")
         counts = db.execute("SELECT count(*), count(*) FILTER (WHERE NOT found_in_original) FROM reconciled").fetchone()
-        db.execute("COPY reconciled TO ? (FORMAT PARQUET, COMPRESSION ZSTD)", [str(target)])
+        db.table("reconciled").write_parquet(str(target), compression="zstd")
         require(db.execute("SELECT count(*) FROM read_parquet(?)", [str(target)]).fetchone()[0] == counts[0], "Parquet readback mismatch")
         return dict(requested=counts[0], absent_from_original=counts[1])
 
