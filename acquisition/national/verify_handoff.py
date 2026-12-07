@@ -88,9 +88,10 @@ def verify_counts(counts):
     require(sum(relation_types.values()) <= counts["relations"], "relation count mismatch")
 
 
-def verify(root, evidence, expected_sha, expected_date, *, allow_fixture=False):
+def verify(root, evidence, expected_sha, expected_date, *, expected_road_sha, allow_fixture=False):
     root, evidence = Path(root), Path(evidence)
     require(valid_hash(expected_sha, 64), "pin the expected source SHA-256 out of band")
+    require(valid_hash(expected_road_sha, 64), "pin the expected derivative SHA-256 out of band")
     src = read_object(evidence / "source-receipt.json")
     require(src.get("schema") == "cc001.a02.source.v1", "unknown source receipt")
     require(allow_fixture or not src.get("test_fixture"), "synthetic fixture is not national source evidence")
@@ -126,6 +127,8 @@ def verify(root, evidence, expected_sha, expected_date, *, allow_fixture=False):
     derived = road.get("road")
     require(isinstance(derived, dict) and derived.get("filename") == "uk-road-topology.osm.pbf",
             "unexpected derivative filename")
+    require(derived.get("sha256") == expected_road_sha,
+            "derivative is not the externally pinned revision")
     road_bytes = verify_file(root, "uk-road-topology.osm.pbf", derived)
     verify_counts(road.get("counts"))
     # Check the receipt's class accounting against the independently produced
@@ -160,11 +163,13 @@ def main():
     parser.add_argument("--root", type=Path, required=True)
     parser.add_argument("--evidence", type=Path, required=True)
     parser.add_argument("--expected-sha256", required=True)
+    parser.add_argument("--expected-road-sha256", required=True)
     parser.add_argument("--date", required=True)
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     try:
-        result = verify(args.root, args.evidence, args.expected_sha256, args.date)
+        result = verify(args.root, args.evidence, args.expected_sha256, args.date,
+                        expected_road_sha=args.expected_road_sha256)
     except (AcquisitionError, OSError, ValueError) as exc:
         result = {"schema": "cc001.a02.consumer-verification.v1", "status": "BLOCKED",
                   "error": str(exc), "verified_utc": utc()}

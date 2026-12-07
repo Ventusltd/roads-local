@@ -12,7 +12,7 @@ Retrieve only the corresponding artifacts from the A02 workflow. Use the
 GitHub run page to identify artifact IDs, then the authenticated GitHub CLI
 in a trusted CI environment. Never print credentials, put credentials in
 the source receipt, or commit PBF files to Git history. A03 must independently
-check the actual source digest against a pinned expected SHA-256 from a
+check both actual PBF digests against pinned expected SHA-256 values from a
 verified acquisition receipt or job log. A GitHub artifact archive digest
 only describes the ZIP object, not the specific extracted source PBF.
 
@@ -21,7 +21,7 @@ from the exact run, the consumer sequence is:
 
     gh run download RUN_ID --repo Ventusltd/roads-local --name a02-national-receipts-RUN_ID-ATTEMPT --dir a02-evidence
     gh run download RUN_ID --repo Ventusltd/roads-local --name a02-national-pbf-RUN_ID-ATTEMPT --dir a02-work
-    python acquisition/national/verify_handoff.py --root a02-work --evidence a02-evidence --expected-sha256 "$EXPECTED_SOURCE_SHA" --date "$SOURCE_DATE" --output consumer-verification.json
+    python acquisition/national/verify_handoff.py --root a02-work --evidence a02-evidence --expected-sha256 "$EXPECTED_SOURCE_SHA" --expected-road-sha256 "$EXPECTED_ROAD_SHA" --date "$SOURCE_DATE" --output consumer-verification.json
     osmium check-refs -r a02-work/uk-road-topology.osm.pbf
 
 The placeholders are not actual evidence. No downstream acceptance is

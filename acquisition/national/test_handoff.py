@@ -129,6 +129,7 @@ class ActualPbf(unittest.TestCase):
         cls.build(FIXTURE, cls.work, cls.evidence)
         cls.result = audit(cls.work, cls.evidence)
         cls.sha = cls.result["source_sha256"]
+        cls.road_sha = cls.result["road"]["sha256"]
 
     @classmethod
     def tearDownClass(cls):
@@ -157,7 +158,7 @@ class ActualPbf(unittest.TestCase):
         return hashed
 
     def test_real_pbf_audit_and_consumer(self):
-        result = verify(self.work, self.evidence, self.sha, DATE, allow_fixture=True)
+        result = verify(self.work, self.evidence, self.sha, DATE, expected_road_sha=self.road_sha, allow_fixture=True)
         self.assertEqual(result["status"], "RECEIPT_AND_BYTES_VERIFIED")
         self.assertEqual(result["counts"]["highway_classes"],
                          {"footway": 1, "primary": 1, "residential": 1, "steps": 1})
@@ -194,11 +195,39 @@ class ActualPbf(unittest.TestCase):
 
     def test_fixture_not_admitted_by_default(self):
         with self.assertRaisesRegex(AcquisitionError, 'synthetic fixture'):
-            verify(self.work, self.evidence, self.sha, DATE)
+            verify(self.work, self.evidence, self.sha, DATE, expected_road_sha=self.road_sha)
 
     def test_unpinned_revision_rejected(self):
         with self.assertRaises(AcquisitionError):
-            verify(self.work, self.evidence, "0" * 64, DATE, allow_fixture=True)
+            verify(self.work, self.evidence, "0" * 64, DATE, expected_road_sha=self.road_sha, allow_fixture=True)
+
+    def test_unpinned_derivative_rejected(self):
+        with self.assertRaisesRegex(AcquisitionError, "derivative is not"):
+            verify(self.work, self.evidence, self.sha, DATE,
+                   expected_road_sha="2" * 64, allow_fixture=True)
+
+    def test_coverage_mutation_rejected(self):
+        # Even internally consistent file digests cannot establish that the
+        # receipt represents the complete declared UK source when a nation
+        # has disappeared from the producer's geographic scope.
+        with tempfile.TemporaryDirectory() as directory:
+            evidence = Path(directory) / "evidence"
+            shutil.copytree(self.evidence, evidence)
+            report = read_object(evidence / "source-receipt.json")
+            report["provider_declared_nations"] = ["England", "Scotland", "Wales"]
+            atomic_json(evidence / "source-receipt.json", report)
+            with self.assertRaisesRegex(AcquisitionError, "coverage mismatch"):
+                verify(self.work, evidence, self.sha, DATE,
+                       expected_road_sha=self.road_sha, allow_fixture=True)
+
+    def test_provider_sidecar_mutation_rejected(self):
+        with tempfile.TemporaryDirectory() as directory:
+            evidence = Path(directory) / "evidence"
+            shutil.copytree(self.evidence, evidence)
+            (evidence / "upstream.md5").write_text("0" * 32)
+            with self.assertRaisesRegex(AcquisitionError, "checksum mismatch"):
+                verify(self.work, evidence, self.sha, DATE,
+                       expected_road_sha=self.road_sha, allow_fixture=True)
 
     def test_mixed_road_revision_rejected(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -208,7 +237,7 @@ class ActualPbf(unittest.TestCase):
             report["source_sha256"] = "1" * 64
             atomic_json(evidence / "road-source-receipt.json", report)
             with self.assertRaises(AcquisitionError):
-                verify(self.work, evidence, self.sha, DATE, allow_fixture=True)
+                verify(self.work, evidence, self.sha, DATE, expected_road_sha=self.road_sha, allow_fixture=True)
 
     def test_corrupt_derivative_rejected(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -220,7 +249,7 @@ class ActualPbf(unittest.TestCase):
             data[-1] ^= 1
             road.write_bytes(data)
             with self.assertRaises(AcquisitionError):
-                verify(work, self.evidence, self.sha, DATE, allow_fixture=True)
+                verify(work, self.evidence, self.sha, DATE, expected_road_sha=self.road_sha, allow_fixture=True)
 
     def test_blocked_road_audit_never_admitted(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -230,7 +259,7 @@ class ActualPbf(unittest.TestCase):
             report["status"] = "BLOCKED"
             atomic_json(evidence / "road-source-receipt.json", report)
             with self.assertRaises(AcquisitionError):
-                verify(self.work, evidence, self.sha, DATE, allow_fixture=True)
+                verify(self.work, evidence, self.sha, DATE, expected_road_sha=self.road_sha, allow_fixture=True)
 
     def test_missing_reference_is_not_invented(self):
         with tempfile.TemporaryDirectory() as directory:
