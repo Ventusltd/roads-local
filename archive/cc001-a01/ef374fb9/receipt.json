@@ -1,0 +1,41 @@
+{
+  "archive_bytes": 642620,
+  "archive_file": "original.zip",
+  "archive_sha256": "0e2b55f103d96f814214ba460394e4e6478660e020307e88ee427b3d87ccfc6c",
+  "attribution": "\u00a9 OpenStreetMap contributors",
+  "classification": "source-evidence-only",
+  "coverage": "partial",
+  "crs": "EPSG:27700",
+  "licence": "ODbL-1.0",
+  "licence_url": "https://www.openstreetmap.org/copyright",
+  "limitations": [
+    "bounded Overpass sample, not geographic completeness",
+    "not a browser catalogue entry or permission to navigate"
+  ],
+  "member_sha256": {
+    "SHA256SUMS": "5a01437535ec3e870f16fbb21d61e477852cfa6f3431ccc935efaea3728793db",
+    "local-252-88.parquet": "f645e4aac416a491f574cb72d4df30c6ce861582b3b93039a7eaa4b5f1e52210",
+    "manifest.json": "7b6618dadf692ab9d60d145c89a217ff8965cd2e92b73ec86d6134d8de2e1154",
+    "query.txt": "d58a35a0803aeb613d22071ccaa745400401e060aa8fe11b9a8b1525281613d3",
+    "source.json": "ef374fb93c3a47023bbe377fe4e365fd9e1e549a6812ee3d57b02843407ad3a4",
+    "topology-diagnostics.json": "75ddbf60471f4710b90f894d2d87b884df912c47d92dde4d607c4fad53950196",
+    "topology.json": "dbbd23cfb2130a44b24ef65db0e17287044b611e86f4c44b585142523e5fbe61"
+  },
+  "navigation_allowed": false,
+  "origin": [
+    0,
+    0
+  ],
+  "parquet_sha256": "f645e4aac416a491f574cb72d4df30c6ce861582b3b93039a7eaa4b5f1e52210",
+  "pitch_m": 2048,
+  "schema": "cc001.a01-source-archive.v1",
+  "source_artifact_id": 16112627521,
+  "source_bytes": 1462399,
+  "source_run_id": 47936738689,
+  "source_sha256": "ef374fb93c3a47023bbe377fe4e365fd9e1e549a6812ee3d57b02843407ad3a4",
+  "source_timestamp": "2026-12-07T22:41:09Z",
+  "source_url": "https://overpass-api.de/api/interpreter",
+  "tile_i": 252,
+  "tile_j": 88,
+  "topology_sha256": "dbbd23cfb2130a44b24ef65db0e17287044b611e86f4c44b585142523e5fbe61"
+}
