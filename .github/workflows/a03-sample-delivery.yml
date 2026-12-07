@@ -1,0 +1,72 @@
+name: A03 isolated sample HTTPS delivery
+on:
+  push:
+    branches: [engineering/cc001-a03-columnar-publication]
+    paths:
+      - 'columnar/prepare_delivery.py'
+      - 'columnar/verify_https_delivery.py'
+      - '.github/workflows/a03-sample-delivery.yml'
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: a03-immutable-sample-delivery
+  cancel-in-progress: false
+jobs:
+  delivery:
+    if: github.repository == 'Ventusltd/roads-local' && github.ref == 'refs/heads/engineering/cc001-a03-columnar-publication'
+    permissions:
+      contents: write
+      actions: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12'
+      - run: python -m pip install duckdb==1.3.2
+      - name: Verify the exact A03 artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api repos/Ventusltd/roads-local/actions/artifacts/16112831727/zip > a03.zip
+          python columnar/prepare_delivery.py a03.zip verified-candidate
+      - name: Publish isolated immutable sample ref (never main)
+        id: publish
+        run: |
+          set -euo pipefail
+          ref=refs/heads/data/cc001-a03-sample-252-88-e244a3ff
+          path=published/cc001-a03/252-88/e244a3ffe616ea706bbf7b2247131712aafbf94c5b788c4ef96b65fc12ae6d89
+          existing="$(git ls-remote origin "$ref")"
+          if [ -n "$existing" ]; then
+            git fetch --depth=1 origin "$ref"
+            commit="$(git rev-parse FETCH_HEAD)"
+            for name in local-252-88.parquet topology.json manifest.json SHA256SUMS; do
+              git show "$commit:$path/$name" | cmp - "verified-candidate/$name"
+            done
+          else
+            # New data-only tree; no checkout or modification of protected branches.
+            mkdir -p "$RUNNER_TEMP/a03-stage/$path"
+            cp verified-candidate/{local-252-88.parquet,topology.json,manifest.json,SHA256SUMS} "$RUNNER_TEMP/a03-stage/$path/"
+            export GIT_INDEX_FILE="$RUNNER_TEMP/a03-publication-index"
+            git read-tree --empty
+            git --work-tree="$RUNNER_TEMP/a03-stage" add -- "$path"
+            tree="$(git write-tree)"
+            commit="$(git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit-tree "$tree" -m 'A03 verified partial OSM sample 252/88; no production coverage')"
+            git push origin "$commit:$ref"
+          fi
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+          echo "Immutable sample commit: $commit"
+      - name: Check live public HTTPS bytes and CORS headers
+        env:
+          DATA_COMMIT: ${{ steps.publish.outputs.commit }}
+        run: python columnar/verify_https_delivery.py "$DATA_COMMIT" verified-candidate delivery-receipt.json
+      - name: Retain delivery evidence
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: a03-https-delivery-${{ github.run_id }}
+          path: delivery-receipt.json
+          if-no-files-found: error
+          retention-days: 30
