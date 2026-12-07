@@ -2,7 +2,7 @@ name: Local road layer acquisition - Overpass
 on:
   push:
     branches: [main, engineering/cc001-a01-road-acquisition]
-    paths: ['.github/workflows/overpass-layer.yml', 'columnar/acquire_overpass.py', 'columnar/test_acquire_overpass.py']
+    paths: ['.github/workflows/overpass-layer.yml', 'columnar/acquire_overpass.py', 'columnar/test_acquire_overpass.py', 'columnar/a01_replay.py', 'columnar/test_a01_replay.py']
   workflow_dispatch:
     inputs:
       tile_i:
@@ -20,6 +20,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   acquire:
+    if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     timeout-minutes: 12
     steps:
@@ -81,3 +82,46 @@ jobs:
             --notes "One independently acquired geographic tile; not UK completeness or route certification. OSM contributors, ODbL 1.0. See manifest and checksums."
           gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false --latest=false
           gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json url,assets
+
+  replay:
+    if: github.ref == 'refs/heads/engineering/cc001-a01-road-acquisition'
+    permissions:
+      contents: read
+      actions: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12'
+      - run: pip install -r columnar/requirements.txt pyproj==3.7.0
+      - name: Run acquisition and replay regression tests
+        run: PYTHONPATH=columnar python -m unittest discover -s columnar -p 'test_*replay.py' -v
+      - name: Preserve inherited A01 diagnostic tests
+        run: PYTHONPATH=columnar python -m unittest discover -s columnar -p test_acquire_overpass.py -v
+      - name: Download exact successful source artifact (no Overpass)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api repos/"$GITHUB_REPOSITORY"/actions/artifacts/16112627521/zip > original.zip
+          echo '0e2b55f103d96f814214ba460394e4e6478660e020307e88ee427b3d87ccfc6c  original.zip' | sha256sum -c -
+          python -m zipfile -e original.zip replay-input
+      - name: Replay exact source, rows, dependency closure and graph inventory
+        run: |
+          set -euo pipefail
+          PYTHONPATH=columnar python columnar/a01_replay.py replay-input replay-output \
+            --source-sha ef374fb93c3a47023bbe377fe4e365fd9e1e549a6812ee3d57b02843407ad3a4 \
+            --parquet-sha f645e4aac416a491f574cb72d4df30c6ce861582b3b93039a7eaa4b5f1e52210
+          cat replay-output/replay-receipt.json
+      - name: Preserve replay receipt and exact dependency data
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: a01-replay-${{ github.run_id }}-${{ github.run_attempt }}
+          path: replay-output/
+          if-no-files-found: warn
+          retention-days: 30
