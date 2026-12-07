@@ -5,17 +5,46 @@ on:
       - 'columnar/publication_gate.py'
       - 'columnar/test_publication_gate.py'
       - 'columnar/pack_tile.py'
+      - 'columnar/physical_partition.py'
+      - 'columnar/test_physical_partition.py'
+      - 'columnar/replay_a01_artifact.py'
       - '.github/workflows/a03-publication-gate.yml'
 permissions:
   contents: read
+  actions: read
 jobs:
   publication:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          python-version: '3.11'
-      - run: python -m pip install duckdb==1.3.2
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12'
+      - run: python -m pip install duckdb==1.3.2 pyproj==3.7.0
       - run: python -m unittest discover -s columnar -p test_publication_gate.py -v
+      - run: python -m unittest discover -s columnar -p test_physical_partition.py -v
+      - name: Retrieve exact A01 artifact without new acquisition
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api repos/Ventusltd/roads-local/actions/artifacts/16112627521/zip > a01.zip
+          echo '0e2b55f103d96f814214ba460394e4e6478660e020307e88ee427b3d87ccfc6c  a01.zip' | sha256sum -c -
+      - name: Partition and verify actual source
+        run: |
+          set -euo pipefail
+          python columnar/replay_a01_artifact.py a01.zip candidate
+          python columnar/replay_a01_artifact.py a01.zip repeated
+          cmp candidate/local-252-88.parquet repeated/local-252-88.parquet
+          cmp candidate/manifest.json repeated/manifest.json
+          (cd candidate && sha256sum -- * > SHA256SUMS)
+      - name: Retain actual candidate
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: a03-physical-tile-${{ github.run_id }}-${{ github.run_attempt }}
+          path: candidate/
+          if-no-files-found: error
+          retention-days: 30
