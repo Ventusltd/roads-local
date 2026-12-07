@@ -1,8 +1,8 @@
 name: Local road layer acquisition - Overpass
 on:
   push:
-    branches: [main]
-    paths: ['.github/workflows/overpass-layer.yml']
+    branches: [main, engineering/cc001-a01-road-acquisition]
+    paths: ['.github/workflows/overpass-layer.yml', 'columnar/acquire_overpass.py', 'columnar/test_acquire_overpass.py']
   workflow_dispatch:
     inputs:
       tile_i:
@@ -50,6 +50,8 @@ jobs:
               else:
                   raise AssertionError("incomplete response accepted")
           PY
+      - name: A01 diagnostic regression tests
+        run: PYTHONPATH=columnar python -m unittest discover -s columnar -p test_acquire_overpass.py -v
       - name: Acquire actual local road layer
         env:
           TILE_I: ${{ inputs.tile_i || '252' }}
@@ -59,7 +61,16 @@ jobs:
           python columnar/acquire_overpass.py --i "$TILE_I" --j "$TILE_J" --out snapshot
           test -s snapshot/manifest.json
           (cd snapshot && sha256sum -- * > SHA256SUMS)
+      - name: Retain source and diagnostics even on failure
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: overpass-source-${{ github.run_id }}-${{ github.run_attempt }}
+          path: snapshot/
+          if-no-files-found: warn
+          retention-days: 30
       - name: Preserve versioned data asset
+        if: github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

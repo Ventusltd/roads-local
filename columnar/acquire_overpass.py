@@ -45,7 +45,11 @@ def query_for(i, j):
     return (f'[out:json][timeout:120];area(3600062149)->.uk;'
             f'way["highway"]["highway"!~"^({excluded})$"](area.uk)({bbox})->.local;'
             'rel(bw.local)["type"~"^restriction"]->.restr;'
-            '(.local;.restr;>;);out body;')
+            'way(r.restr)->.restrictionWays;'
+            '(.local;.restrictionWays;)->.allWays;'
+            'node(w.allWays)->.wayNodes;'
+            'node(r.restr)->.relationNodes;'
+            '(.allWays;.wayNodes;.relationNodes;.restr;);out body;')
 
 
 def fetch(query):
@@ -73,7 +77,9 @@ def fetch(query):
     raise RuntimeError("source unavailable")
 
 
-def topology(raw):
+def topology(raw, diagnostics=None):
+    if diagnostics is None:
+        diagnostics = {}
     data=json.loads(raw)
     if data.get("remark") or not isinstance(data.get("elements"),list):
         raise ValueError("incomplete Overpass response")
@@ -86,8 +92,6 @@ def topology(raw):
         record.pop("type")
         record["id"]=str(record["id"])
         if kind=="ways":
-            if record.get("tags",{}).get("highway") in MAJOR or "highway" not in record.get("tags",{}):
-                continue
             record["nodes"]=[str(x) for x in record["nodes"]]
         if kind=="relations":
             record["members"]=[dict(x,ref=str(x["ref"])) for x in record["members"]]
@@ -95,11 +99,35 @@ def topology(raw):
         if prev is not None and prev != record:
             raise ValueError("conflicting OSM source records")
         groups[kind][record["id"]]=record
+    missing = []
     for way in groups["ways"].values():
-        if len(way["nodes"])<2 or not all(x in groups["nodes"] for x in way["nodes"]):
-            raise ValueError("incomplete way topology")
-    # Major road members of restrictions are deliberately not copied into
-    # the local dataset; graph integration must resolve those references.
+        absent = [n for n in way["nodes"] if n not in groups["nodes"]]
+        if len(way["nodes"]) < 2 or absent:
+            missing.append({"way_id": way["id"], "node_count": len(way["nodes"]),
+                            "missing_nodes": absent})
+    diagnostics["incomplete_ways"] = missing
+    unsupported = []
+    unresolved = []
+    for relation in groups["relations"].values():
+        for member in relation["members"]:
+            kind = member["type"] + "s"
+            detail = {"relation_id": relation["id"], **member}
+            if member["type"] not in ("node", "way"):
+                unsupported.append(detail)
+            elif member["ref"] not in groups[kind]:
+                unresolved.append(detail)
+    diagnostics["unsupported_relation_members"] = unsupported
+    diagnostics["unresolved_relation_members"] = unresolved
+    dependencies = [w for w in groups["ways"].values()
+                    if w.get("tags", {}).get("highway") in MAJOR
+                    or "highway" not in w.get("tags", {})]
+    diagnostics["external_way_ids"] = sorted((w["id"] for w in dependencies), key=int)
+    if missing or unresolved:
+        raise ValueError(f"incomplete topology: {len(missing)} ways, {len(unresolved)} relation members")
+    # Keep full source dependencies in source.json. The local product excludes
+    # major/non-highway ways; their IDs remain explicit for cross-product joins.
+    for way in dependencies:
+        del groups["ways"][way["id"]]
     return {kind:sorted(records.values(),key=lambda x:int(x["id"])) for kind,records in groups.items()}
 
 
@@ -108,11 +136,22 @@ def acquire(i,j,out):
     if out.exists():
         raise FileExistsError(out)
     q=query_for(i,j)
-    raw=fetch(q)
-    groups=topology(raw)
-    out.mkdir(parents=True)
-    rawpath=out/"source.json"
-    rawpath.write_bytes(raw)
+    out.mkdir(parents=True, exist_ok=False)
+    (out/"query.txt").write_text(q, encoding="utf-8")
+    raw = None
+    diagnostics = {}
+    try:
+        raw=fetch(q)
+        (out/"source.json").write_bytes(raw)
+        groups=topology(raw, diagnostics)
+    except Exception as exc:
+        failure = {"status": "failed", "error": str(exc), "error_type": type(exc).__name__,
+                   "source_bytes": len(raw) if raw is not None else None,
+                   "source_sha256": hashlib.sha256(raw).hexdigest() if raw is not None else None}
+        (out/"failure.json").write_bytes(encode(failure))
+        raise
+    finally:
+        (out/"topology-diagnostics.json").write_bytes(encode(diagnostics))
     src=out/"topology.json"
     src.write_bytes(encode(groups))
     receipt={"schema":"roads-local.vedic-tile.v1","tile_i":i,"tile_j":j,
@@ -122,6 +161,9 @@ def acquire(i,j,out):
              "source_timestamp":json.loads(raw).get("osm3s",{}).get("timestamp_osm_base"),
              "acquired_utc":datetime.datetime.now(datetime.timezone.utc).isoformat(),
              "counts":{k:len(v) for k,v in groups.items()},
+             "source_bytes":len(raw),
+             "external_way_count":len(diagnostics["external_way_ids"]),
+             "unsupported_relation_member_count":len(diagnostics["unsupported_relation_members"]),
              "attribution":"© OpenStreetMap contributors","licence":"ODbL-1.0",
              "licence_url":"https://www.openstreetmap.org/copyright",
              "coverage":"candidate Overpass bbox with halo; exact seam coverage not certified"}
