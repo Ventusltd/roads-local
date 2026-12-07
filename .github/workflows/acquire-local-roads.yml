@@ -1,0 +1,117 @@
+name: Acquire UK local roads and footpaths
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/acquire-local-roads.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: national-local-roads
+  cancel-in-progress: false
+
+jobs:
+  acquire:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Install Osmium and test selection
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y osmium-tool
+          osmium --version
+          cat > /tmp/roads.osm <<'EOF'
+          <osm version="0.6" generator="fixture">
+            <node id="1" lat="51.5" lon="-0.1"/>
+            <node id="2" lat="51.5" lon="-0.11"><tag k="barrier" v="gate"/></node>
+            <node id="3" lat="51.51" lon="-0.1"/>
+            <way id="11"><nd ref="1"/><nd ref="2"/><tag k="highway" v="residential"/></way>
+            <way id="12"><nd ref="2"/><nd ref="3"/><tag k="highway" v="primary"/></way>
+            <way id="13"><nd ref="2"/><nd ref="3"/><tag k="highway" v="footway"/></way>
+          </osm>
+          EOF
+          osmium tags-filter /tmp/roads.osm 'w/highway!=motorway,motorway_link,trunk,trunk_link,primary,primary_link' -o /tmp/local.osm.pbf
+          osmium check-refs /tmp/local.osm.pbf
+          osmium cat /tmp/local.osm.pbf -f opl > /tmp/local.opl
+          grep -q '^w11 ' /tmp/local.opl
+          grep -q '^w13 ' /tmp/local.opl
+          grep -q '^n2 .*barrier=gate' /tmp/local.opl
+          if grep -q '^w12 ' /tmp/local.opl; then exit 1; fi
+      - name: Download checksum-verified UK source
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p source snapshot
+          ok=0
+          for host in download.geofabrik.de download-ext2.geofabrik.de; do
+            url="https://$host/europe/united-kingdom-latest.osm.pbf"
+            if curl -fL --retry 2 --retry-all-errors --connect-timeout 15 --max-time 1800 "$url" -o source/uk.osm.pbf && \
+               curl -fL --retry 2 --retry-all-errors --connect-timeout 15 --max-time 120 "$url.md5" -o source/upstream.md5; then
+              expected=$(awk 'NR==1{print $1}' source/upstream.md5)
+              if [[ "$expected" =~ ^[[:xdigit:]]{32}$ ]] && \
+                 printf '%s  %s\n' "$expected" source/uk.osm.pbf | md5sum -c -; then
+                printf '%s\n' "$url" > snapshot/source-url.txt
+                cp source/upstream.md5 snapshot/
+                sha256sum source/uk.osm.pbf > snapshot/source.sha256
+                osmium fileinfo -j source/uk.osm.pbf > snapshot/source-info.json
+                ok=1
+                break
+              fi
+            fi
+            rm -f source/uk.osm.pbf source/upstream.md5
+          done
+          test "$ok" = 1
+      - name: Extract local roads, preserve topology and restriction records
+        shell: bash
+        run: |
+          set -euo pipefail
+          osmium tags-filter source/uk.osm.pbf 'w/highway!=motorway,motorway_link,trunk,trunk_link,primary,primary_link' -o source/local-roads.osm.pbf
+          osmium check-refs source/local-roads.osm.pbf
+          osmium fileinfo -e -j source/local-roads.osm.pbf > snapshot/local-roads-info.json
+          # Keep relation IDs and members separately; they will be joined with the
+          # local and major road topology during graph construction.
+          osmium tags-filter -R source/uk.osm.pbf 'r/type=restriction*' -o snapshot/restriction-relations.osm.pbf
+          osmium fileinfo -e -j snapshot/restriction-relations.osm.pbf > snapshot/restrictions-info.json
+          test -s source/local-roads.osm.pbf
+          (cd source && sha256sum local-roads.osm.pbf) > snapshot/local-roads.sha256
+          if [ "$(stat -c %s source/local-roads.osm.pbf)" -lt 1900000000 ]; then
+            mv source/local-roads.osm.pbf snapshot/
+          else
+            split -b 1800000000 -d -a 4 source/local-roads.osm.pbf snapshot/local-roads.osm.pbf.part-
+          fi
+          cat > snapshot/NOTICE.txt <<'EOF'
+          © OpenStreetMap contributors, ODbL 1.0.
+          https://www.openstreetmap.org/copyright
+          UK coverage follows the upstream extract, including Northern Ireland.
+          Local ways exclude motorway, motorway_link, trunk, trunk_link, primary
+          and primary_link, matching the historical GlobalGrid2050 road layer taxonomy.
+          OSM highway classification is not necessarily the UK signed road class.
+          All other highway ways and their referenced nodes/tags are retained.
+          Access restrictions and non-routable highway types are NOT filtered here.
+          Restriction relations are a separate topology input, not a standalone graph.
+          Existing major-road display data still requires a topology-compatible join.
+          If split, concatenate numbered parts in order and verify local-roads.sha256.
+          No Parquet, browser streaming, routing or deployment is claimed.
+          EOF
+          (cd snapshot && sha256sum -- * > SHA256SUMS)
+          du -h snapshot/*
+      - name: Publish immutable dataset release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="local-roads-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft --latest=false \
+            --title "UK local roads $GITHUB_RUN_ID" \
+            --notes "National UK local road and footpath acquisition. ODbL 1.0. See NOTICE and checksums. Raw source for subsequent Parquet conversion."
+          gh release upload "$tag" snapshot/* --repo "$GITHUB_REPOSITORY"
+          gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false --latest=false
+          gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json url,assets
