@@ -1,0 +1,75 @@
+name: A02 national road source acquisition
+on:
+  push:
+    branches: [engineering/cc001-a02-national-coverage]
+    paths:
+      - 'acquisition/national/**'
+      - '.github/workflows/a02-national-source.yml'
+  workflow_dispatch:
+    inputs:
+      snapshot_date:
+        description: 'Official dated Geofabrik UK extract (YYMMDD)'
+        required: true
+        default: '261206'
+permissions:
+  contents: read
+concurrency:
+  group: cc001-a02-national-source
+  cancel-in-progress: false
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12'
+      - name: Offline source and resume controls
+        run: PYTHONPATH=acquisition/national python -m unittest discover -s acquisition/national -p 'test_*.py' -v
+  acquire:
+    needs: test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12'
+      - name: Acquire immutable dated national PBF
+        env:
+          SNAPSHOT_DATE: ${{ inputs.snapshot_date || '261206' }}
+        run: |
+          set -euo pipefail
+          mkdir -p a02-work a02-evidence
+          df -h .
+          python acquisition/national/source.py --date "$SNAPSHOT_DATE" --workspace a02-work --evidence a02-evidence
+      - name: Install inherited Osmium tooling
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y osmium-tool
+      - name: Audit all highway classes and original restriction dependencies
+        run: python acquisition/national/audit.py --workspace a02-work --evidence a02-evidence
+      - name: Retain diagnostic receipts on every outcome
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: a02-national-receipts-${{ github.run_id }}-${{ github.run_attempt }}
+          path: a02-evidence/
+          if-no-files-found: warn
+          retention-days: 30
+      - name: Retain checksum-verified source bytes for A03
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: a02-national-pbf-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            a02-work/uk.osm.pbf
+            a02-work/uk-road-topology.osm.pbf
+          if-no-files-found: warn
+          compression-level: 0
+          retention-days: 30
