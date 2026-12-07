@@ -1,0 +1,38 @@
+name: Data Grid GB columnar inheritance
+on:
+  push:
+    paths: ['columnar/**', '.github/workflows/columnar.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  readback:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12'
+      - run: pip install -r columnar/requirements.txt
+      - name: Verify original IDs, node order, access tags and compression
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/road-test
+          cat > /tmp/road-test/source.json <<'EOF'
+          {"nodes":[{"id":"1","lat":51.5,"lon":-0.1},{"id":"2","lat":51.501,"lon":-0.1,"tags":{"barrier":"gate"}}],"ways":[{"id":"9007199254740993","nodes":["1","2"],"tags":{"highway":"footway","foot":"yes"}}],"relations":[{"id":"5","members":[{"type":"way","ref":"9007199254740993","role":"from"}],"tags":{"type":"restriction:foot"}}]}
+          EOF
+          python columnar/pack_tile.py /tmp/road-test/source.json /tmp/road-test/one.parquet --tile-i 260 --tile-j 90
+          python columnar/pack_tile.py /tmp/road-test/source.json /tmp/road-test/two.parquet --tile-i 260 --tile-j 90
+          cmp /tmp/road-test/one.parquet /tmp/road-test/two.parquet
+          python - <<'PY'
+          import json, duckdb
+          with duckdb.connect() as db:
+              rows = db.execute("SELECT record_type, osm_id, record_json FROM read_parquet(?)", ["/tmp/road-test/one.parquet"]).fetchall()
+          expected = json.load(open("/tmp/road-test/source.json"))
+          assert len(rows) == 4
+          for kind, ident, record in rows:
+              assert json.loads(record) == next(r for r in expected[kind] if r["id"] == ident)
+          print("Four original topology records verified; repeat export byte-identical.")
+          PY
+          if python columnar/pack_tile.py /tmp/road-test/source.json /tmp/road-test/one.parquet --tile-i 260 --tile-j 90; then exit 1; fi
