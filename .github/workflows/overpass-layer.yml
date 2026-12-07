@@ -1,0 +1,72 @@
+name: Local road layer acquisition - Overpass
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/overpass-layer.yml']
+  workflow_dispatch:
+    inputs:
+      tile_i:
+        description: 'VEDIC easting index (2048 m)'
+        required: true
+        default: '252'
+      tile_j:
+        description: 'VEDIC northing index (2048 m)'
+        required: true
+        default: '88'
+permissions:
+  contents: write
+concurrency:
+  group: roads-local-overpass
+  cancel-in-progress: false
+jobs:
+  acquire:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12'
+      - run: pip install -r columnar/requirements.txt pyproj==3.7.0
+      - name: Check topology normalisation and physical coordinate bounds
+        run: |
+          PYTHONPATH=columnar python - <<'PY'
+          import json
+          from acquire_overpass import topology, query_for, bounds
+          raw=json.dumps({"elements":[{"type":"node","id":1,"lat":51.5,"lon":-0.3},{"type":"node","id":2,"lat":51.51,"lon":-0.3},{"type":"way","id":3,"nodes":[1,2],"tags":{"highway":"footway"}},{"type":"way","id":4,"nodes":[1,2],"tags":{"highway":"primary"}},{"type":"relation","id":5,"members":[{"type":"way","ref":3,"role":"from"}],"tags":{"type":"restriction:foot"}}]})
+          x=topology(raw)
+          assert [r["id"] for r in x["ways"]]==["3"]
+          assert x["ways"][0]["nodes"]==["1","2"]
+          assert x["relations"][0]["members"][0]["ref"]=="3"
+          assert bounds(252,88)[0] < 51.52 < bounds(252,88)[2]
+          assert "area(3600062149)" in query_for(252,88)
+          for bad in ('{"remark":"timeout","elements":[]}', '{"elements":[{"type":"way","id":3,"nodes":[1,2],"tags":{"highway":"footway"}}]}'):
+              try:
+                  topology(bad)
+              except ValueError:
+                  pass
+              else:
+                  raise AssertionError("incomplete response accepted")
+          PY
+      - name: Acquire actual local road layer
+        env:
+          TILE_I: ${{ inputs.tile_i || '252' }}
+          TILE_J: ${{ inputs.tile_j || '88' }}
+        run: |
+          set -euo pipefail
+          python columnar/acquire_overpass.py --i "$TILE_I" --j "$TILE_J" --out snapshot
+          test -s snapshot/manifest.json
+          (cd snapshot && sha256sum -- * > SHA256SUMS)
+      - name: Preserve versioned data asset
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="overpass-tile-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          gh release create "$tag" snapshot/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "Local road acquisition $GITHUB_RUN_ID" --draft --latest=false \
+            --notes "One independently acquired geographic tile; not UK completeness or route certification. OSM contributors, ODbL 1.0. See manifest and checksums."
+          gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false --latest=false
+          gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json url,assets
