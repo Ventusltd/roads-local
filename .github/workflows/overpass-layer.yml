@@ -2,7 +2,7 @@ name: Local road layer acquisition - Overpass
 on:
   push:
     branches: [main, engineering/cc001-a01-road-acquisition]
-    paths: ['.github/workflows/overpass-layer.yml', 'columnar/acquire_overpass.py', 'columnar/test_acquire_overpass.py', 'columnar/a01_replay.py', 'columnar/test_a01_replay.py']
+    paths: ['.github/workflows/overpass-layer.yml', 'columnar/acquire_overpass.py', 'columnar/test_acquire_overpass.py', 'columnar/a01_replay.py', 'columnar/test_a01_replay.py', 'columnar/a01_cross_agent_gate.py', 'columnar/test_a01_cross_agent_gate.py']
   workflow_dispatch:
     inputs:
       tile_i:
@@ -117,6 +117,15 @@ jobs:
             --source-sha ef374fb93c3a47023bbe377fe4e365fd9e1e549a6812ee3d57b02843407ad3a4 \
             --parquet-sha f645e4aac416a491f574cb72d4df30c6ce861582b3b93039a7eaa4b5f1e52210
           cat replay-output/replay-receipt.json
+      - name: Cross-agent source lineage regression tests
+        run: PYTHONPATH=columnar python -m unittest discover -s columnar -p test_a01_cross_agent_gate.py -v
+      - name: Verify actual A03 candidate against original source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api repos/"$GITHUB_REPOSITORY"/actions/artifacts/16112831727/zip > a03.zip
+          PYTHONPATH=columnar python columnar/a01_cross_agent_gate.py original.zip a03.zip replay-output/cross-agent
       - name: Preserve replay receipt and exact dependency data
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
