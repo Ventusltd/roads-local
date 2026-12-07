@@ -1,0 +1,91 @@
+{
+  "schema": "roads-local.layer-catalogue.v1",
+  "status": "candidate-not-installed",
+  "source_owner": "Ventusltd/roads-local",
+  "source_format": "roads-local.vedic-tile.v1",
+  "source_type": "OSM highway ways and referenced nodes; restriction relations retained",
+  "physical_grid": {
+    "crs": "EPSG:27700",
+    "pitch_m": 2048,
+    "origin": [
+      0,
+      0
+    ],
+    "requested_radius_m": 10000,
+    "coverage": "only published tile receipts; missing is not empty"
+  },
+  "runtime": {
+    "existing_bridge": "https://github.com/Ventusltd/gridatlas/blob/main/atlas/cartridges/202609241251-streaming-parquet-bridge-v9-5.js",
+    "broker": "__GRIDATLAS_DUCKDB_RUNTIME__",
+    "module": "@duckdb/duckdb-wasm@1.29.0",
+    "build_duckdb": "1.3.2",
+    "compression": "ZSTD",
+    "require_shared_runtime": true,
+    "preload": false
+  },
+  "layers": [
+    {
+      "id": "secondary_roads",
+      "label": "B-roads / secondary",
+      "highway": [
+        "secondary",
+        "secondary_link"
+      ]
+    },
+    {
+      "id": "minor_roads",
+      "label": "Minor roads",
+      "highway": [
+        "tertiary",
+        "tertiary_link",
+        "unclassified"
+      ]
+    },
+    {
+      "id": "residential_roads",
+      "label": "Local streets",
+      "highway": [
+        "residential",
+        "living_street"
+      ]
+    },
+    {
+      "id": "service_roads",
+      "label": "Service roads",
+      "highway": [
+        "service"
+      ]
+    },
+    {
+      "id": "pedestrian_paths",
+      "label": "Pedestrian routes",
+      "highway": [
+        "footway",
+        "pedestrian",
+        "steps"
+      ]
+    },
+    {
+      "id": "offroad_paths",
+      "label": "Off-road mapped paths",
+      "highway": [
+        "path",
+        "track",
+        "bridleway"
+      ]
+    }
+  ],
+  "rules": [
+    "Layer classification is not proof of pedestrian access or UK signed road class.",
+    "All other local highway values remain in raw acquisition and are not silently treated as routable.",
+    "Multiple layer views must share tile data; deduplicate by record type and original OSM ID.",
+    "National road display partitions remain referenced separately; graph integration requires compatible major-road OSM node topology.",
+    "Acquire only in controlled CI, not from browser GPS; public Overpass is not a national bulk crawler.",
+    "No layer registration or production change until actual data, integrity, route coverage, memory and mobile checks pass."
+  ],
+  "sources": {
+    "layer_contract": "https://github.com/Ventusltd/data-gridatlas/blob/main/contracts/202608291015-v8-layer-config.json",
+    "regional_core": "https://github.com/Ventusltd/gridatlas/blob/928be263157760b6e16e1f45460fe3739b09ceff/tools/vedic/regional-core.mjs",
+    "national": "https://github.com/Ventusltd/roads-national/blob/946820056b9ebddab80e8515d7f911335e3dde90/manifest.json"
+  }
+}
