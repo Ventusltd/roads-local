@@ -45,7 +45,7 @@ offered to A03 as acquired national data.
 
 A02's first branch push automatically starts one national acquisition.
 Subsequent test-only pushes should not trigger a second multi-gigabyte
-transfer while that job is active. The workflow uses an explicit
+transfer while that job is active. The workflow uses job-level concurrency for the bulk transfer only, and an explicit
 acquisition marker for future source-acquisition pushes, or an authorised
 workflow dispatch once the workflow is registered on the default branch.
 This is a resource-control decision, not a weakened test: every push still

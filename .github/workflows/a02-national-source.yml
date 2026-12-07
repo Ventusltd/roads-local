@@ -13,9 +13,6 @@ on:
         default: '261206'
 permissions:
   contents: read
-concurrency:
-  group: cc001-a02-national-source
-  cancel-in-progress: false
 jobs:
   test:
     runs-on: ubuntu-24.04
@@ -37,6 +34,9 @@ jobs:
   acquire:
     needs: test
     if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[acquire-national]')
+    concurrency:
+      group: cc001-a02-national-source
+      cancel-in-progress: false
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:

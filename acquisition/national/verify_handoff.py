@@ -88,11 +88,12 @@ def verify_counts(counts):
     require(sum(relation_types.values()) <= counts["relations"], "relation count mismatch")
 
 
-def verify(root, evidence, expected_sha, expected_date):
+def verify(root, evidence, expected_sha, expected_date, *, allow_fixture=False):
     root, evidence = Path(root), Path(evidence)
     require(valid_hash(expected_sha, 64), "pin the expected source SHA-256 out of band")
     src = read_object(evidence / "source-receipt.json")
     require(src.get("schema") == "cc001.a02.source.v1", "unknown source receipt")
+    require(allow_fixture or not src.get("test_fixture"), "synthetic fixture is not national source evidence")
     require(src.get("status") == "SOURCE_BYTES_VERIFIED", "source not verified")
     require(src.get("provider") == "Geofabrik" and src.get("provider_index") == PAGE,
             "source provider mismatch")
