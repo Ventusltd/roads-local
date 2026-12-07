@@ -102,18 +102,15 @@ jobs:
         run: PYTHONPATH=columnar python -m unittest discover -s columnar -p 'test_*replay.py' -v
       - name: Preserve inherited A01 diagnostic tests
         run: PYTHONPATH=columnar python -m unittest discover -s columnar -p test_acquire_overpass.py -v
-      - name: Download exact successful source artifact (no Overpass)
+      - name: Read exact retained source commit (no Actions download or Overpass)
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          ref=refs/heads/data/cc001-a01-source-ef374fb9
-          if [ -n "$(git ls-remote origin "$ref")" ]; then
-            git fetch --depth=1 origin "$ref"
-            git show "FETCH_HEAD:archive/cc001-a01/ef374fb9/original.zip" > original.zip
-          else
-            gh api repos/"$GITHUB_REPOSITORY"/actions/artifacts/16112627521/zip > original.zip
-          fi
+          source_commit=4834b2958b71c7fd9f9b2b1aae517fa1409c33d5
+          git fetch --depth=1 origin "$source_commit"
+          test "$(git rev-parse FETCH_HEAD)" = "$source_commit"
+          git show "$source_commit:archive/cc001-a01/ef374fb9/original.zip" > original.zip
           echo '0e2b55f103d96f814214ba460394e4e6478660e020307e88ee427b3d87ccfc6c  original.zip' | sha256sum -c -
           python -m zipfile -e original.zip replay-input
       - name: Replay exact source, rows, dependency closure and graph inventory
@@ -125,13 +122,18 @@ jobs:
           cat replay-output/replay-receipt.json
       - name: Cross-agent source lineage regression tests
         run: PYTHONPATH=columnar python -m unittest discover -s columnar -p test_a01_cross_agent_gate.py -v
-      - name: Verify actual A03 candidate against original source
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - name: Verify actual immutable A03 published members against retained original source
         run: |
           set -euo pipefail
-          gh api repos/"$GITHUB_REPOSITORY"/actions/artifacts/16112831727/zip > a03.zip
-          PYTHONPATH=columnar python columnar/a01_cross_agent_gate.py original.zip a03.zip replay-output/cross-agent
+          data_commit=9b7ff47edac01754612df6c7ccabd054108cf926
+          path=published/cc001-a03/252-88/e244a3ffe616ea706bbf7b2247131712aafbf94c5b788c4ef96b65fc12ae6d89
+          git fetch --depth=1 origin "$data_commit"
+          test "$(git rev-parse FETCH_HEAD)" = "$data_commit"
+          mkdir -p published-input
+          for name in local-252-88.parquet topology.json manifest.json SHA256SUMS; do
+            git show "$data_commit:$path/$name" > "published-input/$name"
+          done
+          PYTHONPATH=columnar python columnar/a01_cross_agent_gate.py original.zip published-input replay-output/cross-agent --published
       - name: Preserve replay receipt and exact dependency data
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02

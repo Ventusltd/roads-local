@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from zipfile import ZipFile
 
-from a01_cross_agent_gate import validate_lineage, verified_zip, verify_index
+from a01_cross_agent_gate import validate_lineage, verified_zip, verify_index, published_files, PART
 from a01_replay import sha
 
 def fixture():
@@ -124,6 +124,61 @@ class LineageTests(unittest.TestCase):
         files={"a":b"2","SHA256SUMS":(sha(b"1")+"  a\n").encode()}
         with self.assertRaisesRegex(ValueError,"index mismatch"):
             verify_index(files)
+
+class PublishedInputTests(unittest.TestCase):
+    def fixture(self,root):
+        from unittest.mock import patch
+        files={"manifest.json":b"manifest","topology.json":b"topology",PART:b"parquet"}
+        for name,data in files.items():
+            (root/name).write_bytes(data)
+        self.index(root)
+        return patch.multiple("a01_cross_agent_gate",PUBLISHED_MANIFEST_SHA=sha(files["manifest.json"]),
+            CANDIDATE_TOPOLOGY_SHA=sha(files["topology.json"]),CANDIDATE_PARQUET_SHA=sha(files[PART]))
+
+    def index(self,root):
+        (root/"SHA256SUMS").write_text("".join(sha((root/name).read_bytes())+"  "+name+"\n"
+            for name in ("manifest.json","topology.json",PART)))
+
+    def test_exact_member_pins(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d)
+            with self.fixture(root):
+                self.assertEqual(published_files(root)[PART],b"parquet")
+
+    def test_manifest_tamper_even_after_index_rebuild(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d)
+            with self.fixture(root):
+                (root/"manifest.json").write_bytes(b"changed")
+                self.index(root)
+                with self.assertRaisesRegex(ValueError,"published member pin mismatch"):
+                    published_files(root)
+
+    def test_parquet_tamper_even_after_index_rebuild(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d)
+            with self.fixture(root):
+                (root/PART).write_bytes(b"changed")
+                self.index(root)
+                with self.assertRaisesRegex(ValueError,"published member pin mismatch"):
+                    published_files(root)
+
+    def test_unexpected_member(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d)
+            with self.fixture(root):
+                (root/"extra").write_text("no")
+                with self.assertRaisesRegex(ValueError,"unexpected published inventory"):
+                    published_files(root)
+
+    def test_symlink_refused(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d)
+            with self.fixture(root):
+                (root/PART).unlink()
+                (root/PART).symlink_to(root/"manifest.json")
+                with self.assertRaisesRegex(ValueError,"unsafe published member"):
+                    published_files(root)
 
 if __name__=="__main__":
     unittest.main()

@@ -120,12 +120,37 @@ def validate_lineage(original, normalized, selected, manifest):
             "original_records_equal":sum(counts.values()),
             "selected_ordered_segments":sum(len(w["nodes"])-1 for w in candidate["ways"].values())}
 
-def gate(original_zip, candidate_zip, out):
+PUBLISHED_COMMIT = "9b7ff47edac01754612df6c7ccabd054108cf926"
+PUBLISHED_MANIFEST_SHA = "f17e5e5a72373f84859d5d174923608a5e03ffbb6f767df8bd1fe2f9fb14b07a"
+SOURCE_COMMIT = "4834b2958b71c7fd9f9b2b1aae517fa1409c33d5"
+PUBLISHED_NAMES = {"SHA256SUMS","manifest.json","topology.json",PART}
+
+def published_files(root):
+    """Verify exact immutable members independently of a temporary ZIP."""
+    root = Path(root)
+    require(root.is_dir() and not root.is_symlink(), "unsafe published directory")
+    require({p.name for p in root.iterdir()} == PUBLISHED_NAMES, "unexpected published inventory")
+    files = {}
+    total = 0
+    for name in sorted(PUBLISHED_NAMES):
+        path = root/name
+        require(path.is_file() and not path.is_symlink(), "unsafe published member")
+        size = path.stat().st_size
+        total += size
+        require(0 < size <= MAX_MEMBER and total <= MAX_TOTAL, "published member size invalid")
+        files[name] = path.read_bytes()
+    verify_index(files)
+    for name, pin in (("manifest.json",PUBLISHED_MANIFEST_SHA),
+                      ("topology.json",CANDIDATE_TOPOLOGY_SHA),(PART,CANDIDATE_PARQUET_SHA)):
+        require(sha(files[name]) == pin, "published member pin mismatch: "+name)
+    return files
+
+def gate(original_zip, candidate_zip, out, *, published=False):
     original = verified_zip(original_zip, ORIGINAL_ARCHIVE,
         {"SHA256SUMS","manifest.json","source.json","topology.json","query.txt",
          "topology-diagnostics.json",PART}, ("","snapshot/"))
-    candidate = verified_zip(candidate_zip,CANDIDATE_ARCHIVE,
-        {"SHA256SUMS","manifest.json","topology.json",PART}, ("","candidate/"))
+    candidate = (published_files(candidate_zip) if published else
+                 verified_zip(candidate_zip,CANDIDATE_ARCHIVE,PUBLISHED_NAMES,("","candidate/")))
     verify_index(original)
     verify_index(candidate)
     require(sha(original["source.json"]) == RAW_SHA, "original source digest mismatch")
@@ -168,7 +193,13 @@ def gate(original_zip, candidate_zip, out):
     require(rows==part["rows"]==result["original_records_equal"]==7268, "candidate row count mismatch")
     receipt = {"schema":"cc001.a01-a03-lineage.v1","status":"verified-diagnostic-input",
                "source_artifact_id":16112627521,"candidate_artifact_id":16112831727,
-               "source_archive_sha256":ORIGINAL_ARCHIVE,"candidate_archive_sha256":CANDIDATE_ARCHIVE,
+               "source_archive_sha256":ORIGINAL_ARCHIVE,
+               "candidate_archive_sha256":None if published else CANDIDATE_ARCHIVE,
+               "historical_candidate_archive_sha256":CANDIDATE_ARCHIVE,
+               "candidate_archive_verified":not published,
+               "candidate_input":"pinned-published-members" if published else "pinned-actions-archive",
+               "published_data_commit":PUBLISHED_COMMIT if published else None,
+               "published_manifest_sha256":PUBLISHED_MANIFEST_SHA if published else None,
                "source_sha256":RAW_SHA,"source_timestamp":timestamp,"revision":new["revision"],
                "dataset":new["dataset"],"representation":new["representation"],"crs":new["crs"],
                "pitch_m":2048,"origin":[0,0],"tile_i":252,"tile_j":88,
@@ -190,5 +221,6 @@ if __name__=="__main__":
     p.add_argument("original_zip",type=Path)
     p.add_argument("candidate_zip",type=Path)
     p.add_argument("out",type=Path)
+    p.add_argument("--published",action="store_true",help="candidate path is pinned published directory, not ZIP")
     a=p.parse_args()
-    print(json.dumps(gate(a.original_zip,a.candidate_zip,a.out),indent=2,sort_keys=True))
+    print(json.dumps(gate(a.original_zip,a.candidate_zip,a.out,published=a.published),indent=2,sort_keys=True))
