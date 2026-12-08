@@ -281,11 +281,12 @@ def relation_closure(db):
       UNION ALL SELECT 'ways',w.id,'no_geographical_or_dependency_membership' FROM src.ways w ANTI JOIN all_ways a ON w.id=a.id
       UNION ALL SELECT 'relations',r.id,'no_geographical_or_dependency_membership' FROM src.relations r ANTI JOIN rel_geo a ON r.id=a.id""")
     # One owner per canonical included record; prefer actual geometric seed, then dependency.
-    db.execute("""CREATE TABLE membership AS SELECT m.*,
-       CASE WHEN m.kind='nodes' THEN EXISTS(SELECT 1 FROM node_geo g WHERE g.crs=m.crs AND g.i=m.i AND g.j=m.j AND g.id=m.id)
-            WHEN m.kind='ways' THEN EXISTS(SELECT 1 FROM way_geo g WHERE g.crs=m.crs AND g.i=m.i AND g.j=m.j AND g.id=m.id)
-            ELSE EXISTS(SELECT 1 FROM rel_seed g WHERE g.crs=m.crs AND g.i=m.i AND g.j=m.j AND g.id=m.id) END AS geometric
-       FROM tile_members m""")
+    db.execute("""CREATE TABLE geometry_seeds AS
+       SELECT crs,i,j,'nodes' AS kind,id FROM node_geo
+       UNION ALL SELECT crs,i,j,'ways',id FROM way_geo
+       UNION ALL SELECT crs,i,j,'relations',id FROM rel_seed""")
+    db.execute("""CREATE TABLE membership AS SELECT m.*,g.id IS NOT NULL AS geometric
+       FROM tile_members m LEFT JOIN geometry_seeds g USING(crs,i,j,kind,id)""")
     db.execute("""CREATE TABLE owned AS SELECT *,row_number() OVER(PARTITION BY kind,id ORDER BY geometric DESC,crs,i,j)=1 AS primary_owner FROM membership""")
     counts={}
     for kind in ("nodes","ways","relations"):
@@ -299,13 +300,51 @@ def relation_closure(db):
     counts["nested_relation_members"]=db.execute("SELECT count(*) FROM src.relation_members WHERE member_type='relation'").fetchone()[0]
     return counts
 
+def quarantine_impact(db,archive,out):
+    # Pin original OPL evidence from the recovery receipt included in the
+    # already verified evidence ZIP. No missing geometry is invented.
+    import re
+    extract(archive/"national-evidence.zip","recovery-receipt.json",out/"recovery-receipt.json",1024**2)
+    extract(archive/"national-evidence.zip","quarantined-original-objects.txt",
+            out/"quarantined-original-objects.txt",16*1024**2)
+    recovery=json.loads((out/"recovery-receipt.json").read_text())
+    expected=recovery["quarantine"]["original_objects"]["sha256"]
+    require(digest(out/"quarantined-original-objects.txt")==expected,"original quarantine evidence SHA")
+    refs=[]
+    for line in (out/"quarantined-original-objects.txt").read_text().splitlines():
+        fields=line.split()
+        if not fields:continue
+        parent=fields[0]
+        require(parent in QUARANTINED,"unexpected quarantine object")
+        for field in fields[1:]:
+            if (parent.startswith("w") and field.startswith("N")) or (parent.startswith("r") and field.startswith("M")):
+                for item in field[1:].split(","):
+                    m=re.match(r"^([nwr])([1-9][0-9]*)(?:@.*)?$",item)
+                    require(m is not None,"unparseable quarantine member")
+                    kind={"n":"nodes","w":"ways","r":"relations"}[m[1]]
+                    refs.append((parent,kind,int(m[2])))
+    require(bool(refs),"missing quarantine member evidence")
+    db.execute("CREATE TABLE quarantine_refs(parent VARCHAR,kind VARCHAR,id BIGINT)")
+    db.executemany("INSERT INTO quarantine_refs VALUES (?,?,?)",refs)
+    # Known surviving member footprints, including all dependency copies.
+    # Removed-way segment interiors and absent-way geometry are not asserted.
+    db.execute("""CREATE TABLE quarantine_cells AS SELECT DISTINCT q.parent,m.crs,m.i,m.j
+       FROM quarantine_refs q JOIN tile_members m USING(kind,id)""")
+    db.sql("SELECT * FROM quarantine_cells ORDER BY parent,crs,i,j").write_parquet(
+       str(out/"quarantine-known-cells.parquet"),compression="zstd")
+    unknown=db.execute("""SELECT count(*) FROM quarantine_refs q ANTI JOIN tile_members m USING(kind,id)""").fetchone()[0]
+    return {"known_cells":db.execute("SELECT count(*) FROM (SELECT DISTINCT crs,i,j FROM quarantine_cells)").fetchone()[0],
+        "unmapped_member_occurrences":unknown,"original_evidence_sha256":expected,
+        "known_cells_sha256":digest(out/"quarantine-known-cells.parquet"),
+        "missing_original_geometry":True,"all_other_cells_not_certified_complete":True}
+
 def run(archive,boundary,work):
     work.mkdir(exist_ok=False);out=work/"result";out.mkdir()
     start=time.monotonic()
     r={"status":"BLOCKED","canonical_sha256":DB_SHA,"node_index_sha256":NODE_ZIP[1],
        "boundary_item":BOUNDARY_ITEM,"boundary_sha256":digest(boundary),"boundary_bytes":boundary.stat().st_size,
        "coverage_verified":False,"navigation_allowed":False,"runtime_ready":False,
-       "quarantine_scope":"national generation degraded; cell-specific affected geometry not reconstructed",
+       "quarantine_scope":"known surviving member footprints marked; missing original geometry keeps national coverage unverified",
        "initial_free_bytes":shutil.disk_usage(work).free}
     try:
         require(r["initial_free_bytes"]>=30*1024**3,"insufficient national disk headroom")
@@ -322,6 +361,7 @@ def run(archive,boundary,work):
             print(json.dumps(r["way_index"]),flush=True)
             r["topology"]=relation_closure(db)
             print(json.dumps(r["topology"]),flush=True)
+            r["quarantine_impact"]=quarantine_impact(db,archive,out)
             from partition_export import export_all
             r["output"]=export_all(db,out)
         require(digest(source)==DB_SHA,"canonical changed")
