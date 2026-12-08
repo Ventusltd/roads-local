@@ -25,8 +25,78 @@ jobs:
       - run: python -m unittest discover -s columnar -p test_physical_partition.py -v
       - run: python -m unittest discover -s columnar -p test_national_node_index.py -v
       - run: python -m unittest discover -s columnar -p test_national_topology.py -v
-  national:
+      - run: pip install requests==2.32.5 pyogrio==0.11.1 geopandas==1.1.1
+      - run: python -m unittest discover -s columnar -p test_ons_boundary_source.py -v
+  boundary:
     needs: fixtures
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      GH_TOKEN: ${{ github.token }}
+      PROJ_NETWORK: 'OFF'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install duckdb==1.3.2 pyproj==3.7.2 numpy==2.2.6 pyarrow==20.0.0 shapely==2.1.2 requests==2.32.5 pyogrio==0.11.1 geopandas==1.1.1
+      - name: Reuse exactly the retained official ONS source (no provider requests)
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/16150106425" > boundary-artifact.json
+          jq -e '.id==16150106425 and .expired==false and .size_in_bytes==146742537 and .digest=="sha256:b77921f88a273bb4b0e8f96ed1ce49c908474038bca4bdc8723df1bd2b7a60d8" and .workflow_run.id==48021273554' boundary-artifact.json
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/16150106425/zip" > retained-boundary.zip
+          /usr/bin/time -v python columnar/ons_boundary_source.py boundary-source --recover retained-boundary.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cc001-ons-2024-bfe-verified
+          path: boundary-source/
+          retention-days: 90
+          compression-level: 0
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: cc001-ons-recovery-failure
+          path: |
+            boundary-artifact.json
+            boundary-source/boundary-receipt.json
+          retention-days: 30
+          if-no-files-found: warn
+  boundary-readback:
+    needs: boundary
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      PROJ_NETWORK: 'OFF'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install duckdb==1.3.2 pyproj==3.7.2 numpy==2.2.6 pyarrow==20.0.0 shapely==2.1.2 requests==2.32.5 pyogrio==0.11.1 geopandas==1.1.1
+      - uses: actions/download-artifact@v4
+        with:
+          name: cc001-ons-2024-bfe-verified
+          path: boundary-source
+      - name: Independent source and normalized boundary readback
+        run: |
+          PYTHONPATH=columnar python - <<'PY'
+          import json
+          from pathlib import Path
+          from ons_boundary_source import checks,SHAPEFILE_PIN
+          from national_node_index import digest
+          p=Path("boundary-source")
+          r=json.loads((p/"boundary-receipt.json").read_text())
+          assert r["status"]=="BOUNDARY_SOURCE_VERIFIED"
+          s=p/"source-shapefile.zip"; q=p/"boundary.geojson"
+          assert (s.stat().st_size,digest(s))==SHAPEFILE_PIN
+          assert q.stat().st_size==r["normalized"]["bytes"] and digest(q)==r["normalized"]["sha256"]
+          assert checks(q)==r["validation"]
+          print(json.dumps({"status":"BOUNDARY_ARTIFACT_READBACK_VERIFIED","normalized":r["normalized"],"countries":r["validation"]["countries"]}))
+          PY
+  national:
+    needs: boundary-readback
     runs-on: ubuntu-latest
     timeout-minutes: 180
     env:
@@ -50,16 +120,21 @@ jobs:
           jq -e '(.artifacts|any(.id==16123172050 and .expired==false and .size_in_bytes==1306800274 and .digest=="sha256:afbac6639785d555f9ebdf2ce20c2ae6907e0cc57acd9cac82d26807ed3d0455")) and (.artifacts|any(.id==16123203520 and .expired==false and .size_in_bytes==981604 and .digest=="sha256:49bedaba0c13b0501e701595ae7660bd265cda64013c3c51a808c9130d477284"))' canonical-artifacts.json
           jq -e '.id==16145911623 and .expired==false and .size_in_bytes==860502121 and .digest=="sha256:57775cbf8d64afca846da794c8263e872b5e71d5c1aa0623cf31ae96a0168703" and .workflow_run.id==48011930043' part1-artifact.json
           test "$(df -PB1 . | awk 'NR==2{print $4}')" -ge 42949672960
-      - name: ONS independent country polygons before national transfer
-        shell: bash
+      - uses: actions/download-artifact@v4
+        with:
+          name: cc001-ons-2024-bfe-verified
+          path: boundary-source
+      - name: Verify pinned normalized boundary before national transfer
         run: |
-          set -euo pipefail
-          curl --fail --location --max-time 600 --max-filesize 500000000 -o boundary.geojson 'https://services1.arcgis.com/ESMARspQHYMw9BZ9/arcgis/rest/services/Countries_December_2024_Boundaries_UK_BFE/FeatureServer/0/query?where=1%3D1&outFields=CTRY24CD&returnGeometry=true&outSR=4326&f=geojson'
           PYTHONPATH=columnar python - <<'PY'
-          from national_topology import load_boundaries,digest
+          import json
           from pathlib import Path
-          p=Path("boundary.geojson");g=load_boundaries(p)
-          print("ONS country polygons",list(g),"bytes",p.stat().st_size,"SHA256",digest(p))
+          from national_node_index import digest,require
+          p=Path("boundary-source");r=json.loads((p/"boundary-receipt.json").read_text())
+          q=p/"boundary.geojson"
+          require(r["status"]=="BOUNDARY_SOURCE_VERIFIED" and r["source_artifact_id"]==16150106425,"boundary receipt")
+          require(q.stat().st_size==r["normalized"]["bytes"] and digest(q)==r["normalized"]["sha256"],"normalized boundary SHA")
+          print("verified boundary",r["normalized"])
           PY
       - name: Retrieve exact canonical and verified Part One archives once
         shell: bash
@@ -70,7 +145,7 @@ jobs:
           gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/16123172050/zip" > archive/national-canonical.zip
           gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/16145911623/zip" > archive/part1.zip
       - name: Actual national topology and geographic Parquet generation
-        run: /usr/bin/time -v python columnar/national_topology.py archive boundary.geojson node-work
+        run: /usr/bin/time -v python columnar/national_topology.py archive boundary-source/boundary.geojson node-work
       - name: Preserve national candidate partitions
         uses: actions/upload-artifact@v4
         with:
@@ -87,7 +162,7 @@ jobs:
           path: |
             canonical-artifacts.json
             part1-artifact.json
-            boundary.geojson
+            boundary-source/boundary-receipt.json
             node-work/result/receipt-p2.json
           retention-days: 30
           if-no-files-found: warn
