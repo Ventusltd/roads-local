@@ -52,8 +52,8 @@ jobs:
         run: |
           set -euo pipefail
           mkdir archive
-          gh api -H 'Accept: application/octet-stream' "repos/$GITHUB_REPOSITORY/actions/artifacts/16123203520/zip" > archive/national-evidence.zip
-          gh api -H 'Accept: application/octet-stream' "repos/$GITHUB_REPOSITORY/actions/artifacts/16123172050/zip" > archive/national-canonical.zip
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/16123203520/zip" > archive/national-evidence.zip
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/16123172050/zip" > archive/national-canonical.zip
       - name: Read-only full national node index and full projected readback
         run: /usr/bin/time -v python columnar/national_node_index.py archive node-work
       - name: Preserve verified node index
