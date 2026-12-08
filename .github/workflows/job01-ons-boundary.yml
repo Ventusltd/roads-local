@@ -22,7 +22,7 @@ jobs:
           python-version: '3.12'
       - run: pip install duckdb==1.3.2 pyproj==3.7.2 numpy==2.2.6 pyarrow==20.0.0 shapely==2.1.2 requests==2.32.5 pyogrio==0.11.1 geopandas==1.1.1
       - run: python -m unittest discover -s columnar -p test_ons_boundary_source.py -v
-      - name: Acquire exact boundary edition only
+      - name: Acquire advertised ONS boundary edition only (corrected public distribution)
         run: /usr/bin/time -v python columnar/ons_boundary_source.py boundary-source
       - uses: actions/upload-artifact@v4
         with:
