@@ -3,6 +3,7 @@ No national SQL recursive union or global membership join/sort. Each cell has
 its own disk-backed visited sets. The original SQL path remains a fixture oracle.
 """
 import csv
+import hashlib
 import json
 import shutil
 import sqlite3
@@ -55,6 +56,8 @@ def build_membership(db,path,counts,quarantined,*,floor=5*1024**3,block=BLOCK):
           CREATE TABLE seed(crs INTEGER CHECK(crs IN (0,1)),i INTEGER,j INTEGER,
             kind TEXT,id INTEGER CHECK(id>0),PRIMARY KEY(crs,i,j,kind,id)) WITHOUT ROWID;
           CREATE TABLE included(kind TEXT,id INTEGER,PRIMARY KEY(kind,id)) WITHOUT ROWID;
+          CREATE TABLE cell_receipts(crs INTEGER,i INTEGER,j INTEGER,n INTEGER,sha256 TEXT,
+            PRIMARY KEY(crs,i,j)) WITHOUT ROWID;
           CREATE TEMP TABLE rseed(id INTEGER PRIMARY KEY);
           CREATE TEMP TABLE rels(id INTEGER PRIMARY KEY);
           CREATE TEMP TABLE mem(kind TEXT,id INTEGER,geometric INTEGER,
@@ -123,10 +126,13 @@ def build_membership(db,path,counts,quarantined,*,floor=5*1024**3,block=BLOCK):
                     for sql in checks:
                         require(s.execute(sql).fetchone() is None,"cell membership closure or canonical identity")
                     s.execute("INSERT OR IGNORE INTO included SELECT kind,id FROM mem")
+                    cell_hash=hashlib.sha256();cell_count=0
                     for kind,ident,geo in s.execute("SELECT kind,id,geometric FROM mem ORDER BY kind,id"):
                         mw.writerow((*cell,kind,ident,"true" if geo else "false"))
-                        members+=1
+                        cell_hash.update((json.dumps([kind,ident,bool(geo)],separators=(",",":"))+"\n").encode())
+                        cell_count+=1;members+=1
                         if members%block==0: space(path,floor)
+                    s.execute("INSERT INTO cell_receipts VALUES (?,?,?,?,?)",(*cell,cell_count,cell_hash.hexdigest()))
                 cells+=1
             for kind,ident in s.execute("""SELECT c.kind,c.id FROM canonical c
                 WHERE NOT EXISTS(SELECT 1 FROM included i WHERE i.kind=c.kind AND i.id=c.id)

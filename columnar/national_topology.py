@@ -412,6 +412,8 @@ def run(archive,boundary,work,*,stage,producer_commit,checkpoint=None,trusted_sh
             t=time.monotonic()
             r["way_index"]=way_index(db,work,geoms,prepared=way_stage)
             db.execute("CHECKPOINT")
+            # Sealed assignment persists externally; this lookup is transient.
+            way_stage.unlink()
             r["stage_seconds"]["way_index"]=round(time.monotonic()-t,3)
             r["last_verified_stage"]="way_index"
             print(json.dumps(r["way_index"]),flush=True)
@@ -423,7 +425,11 @@ def run(archive,boundary,work,*,stage,producer_commit,checkpoint=None,trusted_sh
             audit=work/"owner-stage"/"independent-audit.json"
             shutil.copyfile(audit,out/"independent-owner-audit.json")
             r["ownership_audit_sha256"]=digest(audit)
+            owner_receipt=work/"owner-stage"/"owner-receipt.json"
+            shutil.copyfile(owner_receipt,out/"owner-receipt.json")
+            r["owner_receipt_sha256"]=digest(owner_receipt)
             db.execute("CHECKPOINT")
+            shutil.rmtree(work/"owner-stage")
             r["stage_seconds"]["closure"]=round(time.monotonic()-t,3)
             r["last_verified_stage"]="relation_closure"
             print(json.dumps(r["topology"]),flush=True)

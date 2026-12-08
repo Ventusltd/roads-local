@@ -132,6 +132,7 @@ jobs:
           path: |
             node-work/result/receipt-p2.json
             node-work/result/independent-owner-audit.json
+            node-work/result/owner-receipt.json
             node-work/owner-stage/owner-receipt.json
           retention-days: 30
           if-no-files-found: warn
@@ -166,6 +167,7 @@ jobs:
           p=Path("readback")
           r=json.loads((p/"receipt-p2.json").read_text())
           require(digest(p/"independent-owner-audit.json")==r["ownership_audit_sha256"],"ownership audit identity")
+          require(digest(p/"owner-receipt.json")==r["owner_receipt_sha256"],"owner stage receipt identity")
           result=verify_artifact(p,require_semantic=True)
           Path("independent-readback.json").write_text(json.dumps(result,sort_keys=True)+"\n")
           print(json.dumps(result))

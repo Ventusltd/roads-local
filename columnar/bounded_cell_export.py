@@ -1,5 +1,6 @@
 """Indexed source payload export in logical cell/type/numeric-ID order."""
 import json
+import hashlib
 import sqlite3
 from contextlib import closing
 from pathlib import Path
@@ -39,11 +40,23 @@ def records(db,path,*,floor=5*1024**3,block=BLOCK):
                 "INSERT INTO owned_cell VALUES (?,?,?,?,?,?,?)",path,floor,block)
         require(n==db.execute("SELECT count(*) FROM owned").fetchone()[0],"owned staging count")
         prev=None;ordinal=0;pending=[];size=0;seen=0
+        cell=None;cell_count=0;cell_hash=hashlib.sha256();checked_cells=0
+        def check_cell():
+            nonlocal checked_cells
+            if cell is not None:
+                expected=s.execute("SELECT n,sha256 FROM cell_receipts WHERE crs=? AND i=? AND j=?",cell).fetchone()
+                require(expected==(cell_count,cell_hash.hexdigest()),"membership transfer identity mismatch")
+                checked_cells+=1
         sql="SELECT * FROM owned_cell ORDER BY crs,i,j,kind,id"
         require(not any("TEMP B-TREE" in str(row).upper() for row in s.execute("EXPLAIN QUERY PLAN "+sql)),
                 "global export sort")
         for crs,i,j,kind,ident,geo,owner in s.execute(sql):
-            key=(crs,i,j,kind)
+            current=(crs,i,j)
+            if current!=cell:
+                check_cell();cell=current;cell_count=0;cell_hash=hashlib.sha256()
+            cell_hash.update((json.dumps([kind,ident,bool(geo)],separators=(",",":"))+"\n").encode())
+            cell_count+=1
+            key=(*current,kind)
             if key!=prev: prev=key;ordinal=0
             canonical=s.execute("SELECT tags,lon,lat FROM canonical WHERE kind=? AND id=?",(kind,ident)).fetchone()
             require(canonical is not None,"missing canonical export record")
@@ -66,4 +79,6 @@ def records(db,path,*,floor=5*1024**3,block=BLOCK):
         if pending:
             space(path,floor)
             yield pa.RecordBatch.from_pylist(pending,schema=SCHEMA)
+        check_cell()
+        require(checked_cells==s.execute("SELECT count(*) FROM cell_receipts").fetchone()[0],"membership cell transfer count")
         require(seen==n,"bounded export identity count")

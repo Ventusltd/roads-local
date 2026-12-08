@@ -29,6 +29,8 @@ jobs:
         run: bash -n .github/scripts/cc001-national-inputs.sh
       - name: Actual national entry point components
         run: python -m unittest test_national_continuation.ActualPath -v
+      - name: Representative actual-path benchmark against original oracle
+        run: python columnar/national_continuation_benchmark.py "$RUNNER_TEMP/cc001-national-path-benchmark.json"
       - name: Actual combined reducer and verifier
         if: success()
         run: |
@@ -40,6 +42,7 @@ jobs:
           name: cc001-integration-adoption-receipts
           path: |
             ${{ runner.temp }}/cc001-test-ledger.json
+            ${{ runner.temp }}/cc001-national-path-benchmark.json
             ${{ runner.temp }}/ownership/combined/receipt.json
             ${{ runner.temp }}/ownership/combined/stage/owner-receipt.json
           if-no-files-found: warn

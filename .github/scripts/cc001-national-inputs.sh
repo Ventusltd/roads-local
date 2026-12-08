@@ -18,7 +18,7 @@ case "$mode" in
  preflight)
   for status in queued in_progress requested waiting pending; do
     gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs?status=$status&per_page=100" |
-      jq -e --argjson own "$GITHUB_RUN_ID"       '[.workflow_runs[] | select(.id != $own) | select(.name|test("national.*(index|partition|topology|canonical execution|archive staging|continuation)|geograph";"i"))] | length == 0'
+      jq -se --argjson own "$GITHUB_RUN_ID"       '[.[].workflow_runs[] | select(.id != $own) | select(.name|test("national.*(index|partition|topology|canonical execution|archive staging|continuation)|geograph";"i"))] | length == 0'
   done
   pin 16123172050 47957997753 1306800274 afbac6639785d555f9ebdf2ce20c2ae6907e0cc57acd9cac82d26807ed3d0455
   pin 16123203520 47957997753 981604 49bedaba0c13b0501e701595ae7660bd265cda64013c3c51a808c9130d477284
