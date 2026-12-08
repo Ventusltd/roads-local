@@ -1,0 +1,74 @@
+{
+  "base": "16b95833a318037556bb8316e3f60f3b5d1e0f25",
+  "source": "c93e5708ae3bfd1373623b6d9b64dd8975cc59e6",
+  "patches": [
+    {
+      "path": "columnar/test_c10_01_checkpoint_seal.py",
+      "sha256": "941c63c861c3433a26978ffb228ce0b072fca2ee2cbb88bdd5dd0f1f9d7ac43b"
+    },
+    {
+      "path": "columnar/test_c10_02_assignment_identity.py",
+      "sha256": "6f0a9869006dbae5ff9c5edd1355d76dbc188f595dfc3056bf59f487a6d73fff"
+    },
+    {
+      "path": "columnar/test_c10_03_membership.py",
+      "sha256": "5e95c4a1581a12e1136891b2155552569155226425599e7197ab6bd1cfb577d8"
+    },
+    {
+      "path": "columnar/test_c10_04_disk_frontier.py",
+      "sha256": "9b88f116a5357a40548812ff8b793b5062996dd79de6987a1f0bd5ec5159ecc6"
+    },
+    {
+      "path": "columnar/test_c10_05_relation_audit.py",
+      "sha256": "84477a02078fd5b582f916c2a8478bdc791cf8da4c8f6e1c006da0f30c7c7dca"
+    },
+    {
+      "path": "columnar/test_c10_06_owner_audit.py",
+      "sha256": "fbc00627977aff0d043e644f2cba8b4383faf61a0138f7ba149ef92747e483a4"
+    },
+    {
+      "path": "columnar/test_c10_08_export_audit.py",
+      "sha256": "96a57d6fe96c930c08c26bafea1577a8d230b8a105bf8123111c2dcb2217206f"
+    },
+    {
+      "path": "columnar/test_c10_09_resource_gate.py",
+      "sha256": "37688cf65c140614d28e56327669b44d0522507938e7f2aedeae55f18d0d77a7"
+    },
+    {
+      "path": "columnar/test_c10_10_inventory_audit.py",
+      "sha256": "123c7426397a1673f56b540af16301c685a5370e19cc7f6a3e46f0a057a562fc"
+    }
+  ],
+  "deep": [
+    {
+      "source": "bounded_owner_audit.py",
+      "sha256": "9d727d8f5ad04c5b8df05e47e875cd2b385b5e206fce5781382bbaa2ece6ffe4"
+    },
+    {
+      "source": "test_bounded_owner_audit.py",
+      "sha256": "77daa851678707e423f93d614ff0f0ee2346debcc2f9f0d2e046006f460f5dff"
+    },
+    {
+      "source": "test_actual_checkpoint.py",
+      "sha256": "fcd2bc70d6e6f8e698c5450e4a4542f63eace361a25a2f2f4a1b780f2f3bf061"
+    },
+    {
+      "source": "test_c10_07_physical_ways.py",
+      "sha256": "195c214a883ba7ea779b64795ce192086d82bd0ebed3fbc6a2ae6bfc8e78ed93"
+    },
+    {
+      "source": "benchmark.py",
+      "sha256": "eda028fffc385361c28a2acf39ef4ffcae655d3c9c31126ceca42af69f835a42"
+    },
+    {
+      "source": "C10-digest-reconciliation.json",
+      "sha256": "79e96dbbdf74762136cc35ae424c12e06b0230dc1ba16abb55c87ad84da7325b"
+    }
+  ],
+  "adaptations": [
+    "benchmark.py renamed bounded_owner_audit_benchmark.py; original bytes unchanged",
+    "C10-07 replacement not recovered original",
+    "fixture-only gate and combined reducer adapter benchmark; inherited implementation and tests unchanged",
+    "C10-03 SQLite semantic reference only; C10-05 actual closure uses default oracle; indexed path separately tested"
+  ]
+}

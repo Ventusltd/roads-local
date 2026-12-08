@@ -1,0 +1,91 @@
+{
+  "source_register": "365e64ff0e75897aac526b40ff4360979b253d55",
+  "method": "SHA256 implementation self-test abc; compare exact extracted content and final newline normalization",
+  "results": [
+    {
+      "slot": "C10-01",
+      "path": "columnar/test_c10_01_checkpoint_seal.py",
+      "source": "https://github.com/Ventusltd/neural-link-between-agents/issues/135#issuecomment-7513713597",
+      "reported": "941c63c861c3433a26978ffb228ce0b072fca2ee2cbb88bdd5dd0f1f9d7ac43b",
+      "extracted": "941c63c861c3433a26978ffb228ce0b072fca2ee2cbb88bdd5dd0f1f9d7ac43b",
+      "matches": true,
+      "one_final_newline_matches": true
+    },
+    {
+      "slot": "C10-02",
+      "path": "columnar/test_c10_02_assignment_identity.py",
+      "source": "https://github.com/Ventusltd/neural-link-between-agents/issues/135#issuecomment-7513685956",
+      "reported": "6f0a9869006dbae5ff9c5edd1355d76dbc188f595dfc3056bf59f487a6d73fff",
+      "extracted": "6f0a9869006dbae5ff9c5edd1355d76dbc188f595dfc3056bf59f487a6d73fff",
+      "matches": true,
+      "one_final_newline_matches": true
+    },
+    {
+      "slot": "C10-03",
+      "path": "columnar/test_c10_03_membership.py",
+      "source": "https://github.com/Ventusltd/neural-link-between-agents/issues/135#issuecomment-7513715020",
+      "reported": "5e95c4a1581a12e1136891b2155552569155226425599e7197ab6bd1cfb577d8",
+      "extracted": "5e95c4a1581a12e1136891b2155552569155226425599e7197ab6bd1cfb577d8",
+      "matches": true,
+      "one_final_newline_matches": true
+    },
+    {
+      "slot": "C10-04",
+      "path": "columnar/test_c10_04_disk_frontier.py",
+      "source": "https://github.com/Ventusltd/neural-link-between-agents/issues/135#issuecomment-7513701245",
+      "reported": "9b88f116a5357a40548812ff8b793b5062996dd79de6987a1f0bd5ec5159ecc6",
+      "extracted": "9b88f116a5357a40548812ff8b793b5062996dd79de6987a1f0bd5ec5159ecc6",
+      "matches": true,
+      "one_final_newline_matches": true
+    },
+    {
+      "slot": "C10-05",
+      "path": "columnar/test_c10_05_relation_audit.py",
+      "source": "https://github.com/Ventusltd/neural-link-between-agents/issues/135#issuecomment-7513696107",
+      "reported": "84477a02078fd5b582f916c2a8478bdc791cf8da4c8f6e1c006da0f30c7c7dca",
+      "extracted": "84477a02078fd5b582f916c2a8478bdc791cf8da4c8f6e1c006da0f30c7c7dca",
+      "matches": true,
+      "one_final_newline_matches": true
+    },
+    {
+      "slot": "C10-06",
+      "path": "columnar/test_c10_06_owner_audit.py",
+      "source": "https://github.com/Ventusltd/neural-link-between-agents/issues/135#issuecomment-7513682309",
+      "reported": "fbc00627977aff0d043e644f2cba8b4383faf61a0138f7ba149ef92747e483a4",
+      "extracted": "fbc00627977aff0d043e644f2cba8b4383faf61a0138f7ba149ef92747e483a4",
+      "matches": true,
+      "one_final_newline_matches": true
+    },
+    {
+      "slot": "C10-07",
+      "status": "not located"
+    },
+    {
+      "slot": "C10-08",
+      "path": "columnar/test_c10_08_export_audit.py",
+      "source": "https://github.com/Ventusltd/neural-link-between-agents/issues/135#issuecomment-7513703783",
+      "reported": "96a57d6fe96c930c08c26bafea1577a8d230b8a105bf8123111c2dcb2217206f",
+      "extracted": "96a57d6fe96c930c08c26bafea1577a8d230b8a105bf8123111c2dcb2217206f",
+      "matches": true,
+      "one_final_newline_matches": true
+    },
+    {
+      "slot": "C10-09",
+      "path": "columnar/test_c10_09_resource_gate.py",
+      "source": "https://github.com/Ventusltd/neural-link-between-agents/issues/135#issuecomment-7513699188",
+      "reported": "37688cf65c140614d28e56327669b44d0522507938e7f2aedeae55f18d0d77a7",
+      "extracted": "37688cf65c140614d28e56327669b44d0522507938e7f2aedeae55f18d0d77a7",
+      "matches": true,
+      "one_final_newline_matches": true
+    },
+    {
+      "slot": "C10-10",
+      "path": "columnar/test_c10_10_inventory_audit.py",
+      "source": "https://github.com/Ventusltd/neural-link-between-agents/issues/135#issuecomment-7513703919",
+      "reported": "123c7426397a1673f56b540af16301c685a5370e19cc7f6a3e46f0a057a562fc",
+      "extracted": "123c7426397a1673f56b540af16301c685a5370e19cc7f6a3e46f0a057a562fc",
+      "matches": true,
+      "one_final_newline_matches": true
+    }
+  ]
+}
