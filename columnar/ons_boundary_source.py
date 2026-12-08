@@ -62,7 +62,7 @@ def fetch(session,url,target,events,params=None,max_bytes=MAX_BYTES,attempts=2):
         tmp.unlink(missing_ok=True)
         try:
             with session.get(url,params=params,stream=True,timeout=(20,180)) as r:
-                entry={"url":r.url,"status":r.status_code,"attempt":attempt+1}
+                entry={"url":url,"response_host":urlparse(r.url).hostname,"status":r.status_code,"attempt":attempt+1}
                 events.append(entry)
                 if r.status_code in (401,403):raise ProviderDenied("provider denied access")
                 if r.status_code in TRANSIENT:
@@ -119,12 +119,27 @@ def checks(path):
     geoms=load_boundaries(path)
     # Independently located island controls. BFE includes tidal realm; do not
     # infer land access from polygon membership.
-    controls=[("E92000001",-1.30,50.68,"Isle of Wight"),
-      ("S92000003",-1.15,60.15,"Shetland"),("S92000003",-6.38,58.21,"Lewis"),
-      ("W92000004",-4.31,53.26,"Anglesey"),("N92000002",-6.23,55.29,"Rathlin"),
-      ("S92000003",-2.96,58.98,"Orkney")]
-    for code,x,y,name in controls:
-        require(geoms[code].covers(Point(x,y)),"island control failed "+name)
+    # Independently published fixed LAND landmarks, not rounded town/island
+    # centroids that can fall in tidal water. Preserve the prior rough point
+    # as a diagnostic rather than treating it as an authoritative land control.
+    controls=[
+      ("E92000001",-1.2923,50.7008,"Isle of Wight Newport Town Clerk's Office","https://gb.britishlistedbuildings.co.uk/101276840-town-clerks-office-newport-and-carisbrooke"),
+      ("S92000003",-1.1464,60.1545,"Shetland Lerwick Town Hall","https://gb.britishlistedbuildings.co.uk/200405805-lerwick-town-hall-hillhead-street-lerwick-lerwick"),
+      ("S92000003",-1.2738,60.1356,"Shetland Scalloway Castle","https://ancientmonuments.uk/126453-scalloway-castle-shetland-central-ward/map"),
+      ("S92000003",-6.394,58.2116,"Lewis Lews Castle","https://gb.britishlistedbuildings.co.uk/200352775-lews-castle-stornoway-lewis-stornoway"),
+      ("W92000004",-4.3108,53.2554,"Anglesey Llangefni Town Hall","https://britishlistedbuildings.co.uk/300005738-town-hall-llangefni"),
+      ("N92000002",-6.197989,55.293563,"Rathlin archaeological evaluation beside St Thomas Church","https://excavations.ie/report/2006/Antrim/0014789/"),
+      ("S92000003",-2.9599,58.9814,"Orkney St Magnus Cathedral","https://gb.britishlistedbuildings.co.uk/200381505-st-magnus-cathedral-broad-street-kirkwall-orkney-islands")]
+    results=[]
+    for code,x,y,name,source in controls:
+        p=Point(x,y);matches=[c for c,g in geoms.items() if g.covers(p)]
+        require(matches==[code],"landmark control failed "+name+" matches="+str(matches))
+        results.append({"country":code,"name":name,"lon":x,"lat":y,"source":source})
+    # Historic Environment Scotland official BNG control for Lerwick.
+    x,y=pyproj.Transformer.from_crs("EPSG:27700","EPSG:4326",always_xy=True).transform(447488,1141415)
+    require(geoms["S92000003"].covers(Point(x,y)),"official HES BNG control failed")
+    results.append({"name":"HES LB37256","source":"https://portal.historicenvironment.scot/designation/LB37256","easting":447488,"northing":1141415,"country":"S92000003","lon":x,"lat":y})
+    rough=[c for c,g in geoms.items() if g.covers(Point(-1.15,60.15))]
     require(not any(g.covers(Point(-4.55,54.15)) for g in geoms.values()),"Isle of Man must remain outside UK")
     equal_area=pyproj.Transformer.from_crs("EPSG:4326","EPSG:3035",always_xy=True).transform
     pairs=[]
@@ -141,7 +156,7 @@ def checks(path):
     return {"countries":[{"code":c,"bounds_wgs84":list(g.bounds),
         "polygon_components":len(g.geoms) if g.geom_type=="MultiPolygon" else 1,
         "coordinate_count":int(shapely.get_num_coordinates(g)),"valid":g.is_valid}
-        for c,g in sorted(geoms.items())],"island_controls":[x[3] for x in controls],"pairwise":pairs}
+        for c,g in sorted(geoms.items())],"island_controls":results,"prior_rough_shetland_point":{"lon":-1.15,"lat":60.15,"matches":rough,"classification":"diagnostic only; original failure preserved"},"pairwise":pairs}
 
 def run(out):
     out.mkdir(exist_ok=False)
@@ -214,5 +229,48 @@ def run(out):
         (out/"boundary-receipt.json").write_text(json.dumps(receipt,indent=2,sort_keys=True)+"\n")
         print(json.dumps(receipt,sort_keys=True),flush=True)
 
+RECOVERY_ZIP=(146742537,"b77921f88a273bb4b0e8f96ed1ce49c908474038bca4bdc8723df1bd2b7a60d8")
+SHAPEFILE_PIN=(45594898,"ec79fcaf4ce5ad51a99612b036f2efeda16f2272f67890729859445a2ac591f8")
+
+def recover(archive,out):
+    import zipfile,shutil
+    require((archive.stat().st_size,digest(archive))==RECOVERY_ZIP,"failure artifact identity")
+    out.mkdir(exist_ok=False)
+    receipt={"status":"BLOCKED","source_artifact_id":16150106425,"source_run":48021273554,
+      "source_artifact_bytes":RECOVERY_ZIP[0],"source_artifact_sha256":RECOVERY_ZIP[1],
+      "catalogue":CATALOGUE,"arcgis_item":BOUNDARY_ITEM,"source_url":HUB,
+      "edition":"December 2024","catalogue_created":"2025-02-16",
+      "resolution":"BFE full resolution extent of realm; generally mean low water; offshore islands included",
+      "license":"OGL-3.0 (ONS digital boundary terms); catalogue licence field unset",
+      "license_url":"https://www.ons.gov.uk/methodology/geography/licences/",
+      "attribution":["Source: Office for National Statistics licensed under the Open Government Licence v.3.0",
+                     "Contains OS data © Crown copyright and database right 2025"],
+      "normalized_crs":"EPSG:4326","network_requests":0}
+    try:
+        with zipfile.ZipFile(archive) as z:
+            names=[i for i in z.infolist() if Path(i.filename).name=="source-shapefile.zip" and not i.is_dir()]
+            require(len(names)==1 and names[0].file_size==SHAPEFILE_PIN[0],"source member size")
+            source=out/"source-shapefile.zip"
+            with z.open(names[0]) as a,source.open("xb") as b:shutil.copyfileobj(a,b,1024*1024)
+        require((source.stat().st_size,digest(source))==SHAPEFILE_PIN,"source shapefile SHA")
+        features,source_crs=from_shapefile(source)
+        normalized=out/"boundary.geojson"
+        features.sort(key=lambda f:f["properties"]["CTRY24CD"])
+        normalized.write_text(json.dumps({"type":"FeatureCollection","features":features},
+                              separators=(",",":"),sort_keys=True,allow_nan=False)+"\n")
+        receipt["source_crs"]=source_crs
+        receipt["source"]={"bytes":SHAPEFILE_PIN[0],"sha256":SHAPEFILE_PIN[1]}
+        receipt["normalized"]={"bytes":normalized.stat().st_size,"sha256":digest(normalized)}
+        receipt["validation"]=checks(normalized)
+        receipt["status"]="BOUNDARY_SOURCE_VERIFIED"
+    except Exception as e:
+        receipt["error"]=str(e);raise
+    finally:
+        (out/"boundary-receipt.json").write_text(json.dumps(receipt,indent=2,sort_keys=True)+"\n")
+        print(json.dumps(receipt,sort_keys=True),flush=True)
+
 if __name__=="__main__":
-    p=argparse.ArgumentParser();p.add_argument("out",type=Path);run(p.parse_args().out)
+    p=argparse.ArgumentParser();p.add_argument("out",type=Path);p.add_argument("--recover",type=Path)
+    a=p.parse_args()
+    if a.recover:recover(a.recover,a.out)
+    else:run(a.out)
