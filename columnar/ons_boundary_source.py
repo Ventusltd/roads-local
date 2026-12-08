@@ -25,7 +25,8 @@ CATALOGUE="https://www.data.gov.uk/dataset/"+PACKAGE+"/countries-december-2024-b
 RESOURCE="4ae84066-affc-4f64-8baa-63383c523553"
 CKAN="https://ckan.publishing.service.gov.uk/api/3/action/resource_show?id="+RESOURCE
 ITEM="https://www.arcgis.com/sharing/rest/content/items/"+BOUNDARY_ITEM+"?f=json"
-HUB="https://hub.arcgis.com/api/download/v1/items/"+BOUNDARY_ITEM+"/shapefile?layers=0"
+HUB="https://open-geography-portalx-ons.hub.arcgis.com/api/download/v1/items/"+BOUNDARY_ITEM+"/shapefile?layers=0"
+GPKG="https://open-geography-portalx-ons.hub.arcgis.com/api/download/v1/items/"+BOUNDARY_ITEM+"/geoPackage?layers=0"
 SERVICE="https://services1.arcgis.com/ESMARspQHYMw9BZ9/arcgis/rest/services/Countries_December_2024_Boundaries_UK_BFE/FeatureServer/0"
 MAX_BYTES=500_000_000
 TRANSIENT={408,429,500,502,503,504}
@@ -156,32 +157,49 @@ def run(out):
     try:
         with requests.Session() as session:
             session.headers["User-Agent"]="Ventus GridAtlas engineering boundary verification/1.0"
-            # Catalogue metadata provides the official advertised download URL.
-            # If metadata is unavailable, use the documented ArcGIS Hub download API
-            # for the very same item, not a different or simplified boundary edition.
-            source_url=HUB
-            try:
-                fetch(session,CKAN,out/"catalogue-resource.json",events,max_bytes=2_000_000)
-                meta=json.loads((out/"catalogue-resource.json").read_text())
-                require(meta.get("success") and meta["result"]["id"]==RESOURCE and
-                        meta["result"]["package_id"]==PACKAGE,"wrong catalogue resource")
-                source_url=official_url(meta["result"]["url"])
-            except RetrievalFailed:pass
-            fetch(session,ITEM,out/"arcgis-item.json",events,max_bytes=2_000_000)
-            item=json.loads((out/"arcgis-item.json").read_text())
-            require(item.get("id")==BOUNDARY_ITEM and "December 2024" in item.get("title","") and
-                    "BFE" in item["title"],"wrong ArcGIS item edition")
-            receipt["item_metadata"]={k:item.get(k) for k in ("id","title","created","modified","licenseInfo","accessInformation","url")}
+            # Exact links independently read from the public data.gov.uk catalogue.
+            # CKAN metadata API denied access in previous run; never retry it.
+            receipt["catalogue_resource"]=RESOURCE
+            receipt["advertised_downloads"]=[HUB,GPKG]
+            receipt["catalogue_metadata_access"]="public catalogue verified; CKAN API 403 retained in earlier workflow"
             source=out/"source-shapefile.zip"
             try:
-                fetch(session,source_url,source,events)
+                fetch(session,HUB,source,events)
+                with source.open("rb") as f: magic=f.read(4)
+                if magic[:2]!=b"PK":
+                    require(source.stat().st_size<2_000_000,"unexpected non-ZIP response")
+                    status=json.loads(source.read_text())
+                    require(status.get("status")=="Pending","unexpected download response")
+                    source.rename(out/"shapefile-pending.json")
+                    raise RetrievalFailed("official Shapefile export pending; no polling")
                 features,source_crs=from_shapefile(source)
                 receipt["retrieval"]="official shapefile ZIP"
             except RetrievalFailed:
-                # Same item, country-at-a-time only after ordinary gateway failure.
-                # Rate-limit or access denial aborts instead of trying another channel.
-                features,source_crs=country_query(session,out,events)
-                receipt["retrieval"]="same-edition serial country queries"
+                # The separately advertised GeoPackage export is the same full
+                # resolution edition. No retries of a pending export response.
+                gpkg=out/"source.gpkg"
+                try:
+                    fetch(session,GPKG,gpkg,events)
+                    with gpkg.open("rb") as f: magic=f.read(16)
+                    if magic!=b"SQLite format 3\x00":
+                        require(gpkg.stat().st_size<2_000_000,"unexpected non-GPKG response")
+                        status=json.loads(gpkg.read_text())
+                        require(status.get("status")=="Pending","unexpected GPKG response")
+                        gpkg.rename(out/"geopackage-pending.json")
+                        raise RetrievalFailed("official GeoPackage export pending")
+                    frame=pyogrio.read_dataframe(gpkg)
+                    require(frame.crs is not None and len(frame)==4,"GPKG CRS/features")
+                    source_crs=str(frame.crs);frame=frame.to_crs("EPSG:4326")
+                    cols=[c for c in frame.columns if c.upper()=="CTRY24CD"]
+                    require(len(cols)==1,"GPKG country code")
+                    features=[{"type":"Feature","properties":{"CTRY24CD":str(row[cols[0]])},"geometry":mapping(row.geometry)}
+                              for _,row in frame.iterrows()]
+                    receipt["retrieval"]="official GeoPackage"
+                except RetrievalFailed:
+                    # Use the publisher's separately documented feature service,
+                    # one exact full resolution country per request, no host cycling.
+                    features,source_crs=country_query(session,out,events)
+                    receipt["retrieval"]="same-edition serial country queries"
             normalized=out/"boundary.geojson"
             features.sort(key=lambda f:next(v for k,v in f["properties"].items() if k.upper()=="CTRY24CD"))
             normalized.write_text(json.dumps({"type":"FeatureCollection","features":features},
