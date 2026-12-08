@@ -242,7 +242,9 @@ def run(archive,work):
              "coverage_verified":False,"navigation_allowed":False,"runtime_tiles":False,
              "jurisdiction_verified":False,"license":"ODbL-1.0","attribution":"OpenStreetMap contributors",
              "batch":BATCH,"pitch_m":2048,"origin_m":[0,0],"memory_limit":"1GB","threads":2,
-             "source_release":473121114,"source_asset_ids":[848229536,848229531]}
+             "source_release":473121114,"source_asset_ids":[848229536,848229531],
+             "retrieval_channel":"retained-actions-artifacts-identical-to-draft-archive",
+             "retrieval_run":47957997753,"retrieval_artifact_ids":[16123172050,16123203520]}
     try:
         require(free[0]>=7*1024**3,"initial disk headroom after archive retrieval")
         source=prepare(archive,work,out)
