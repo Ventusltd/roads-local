@@ -1,0 +1,114 @@
+name: Job 01 Part 1 national node index
+on:
+  push:
+    branches: [engineering/cc001-job01-node-index-p1]
+    paths: ['.github/workflows/job01-node-index-p1.yml']
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: cc001-national-node-index
+  cancel-in-progress: false
+jobs:
+  fixtures:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      PROJ_NETWORK: 'OFF'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install duckdb==1.3.2 pyproj==3.7.2 numpy==2.2.6 pyarrow==20.0.0
+      - run: python -m unittest discover -s columnar -p test_bounded_way_index.py -v
+      - run: python -m unittest discover -s columnar -p test_physical_partition.py -v
+      - run: python -m unittest discover -s columnar -p test_national_node_index.py -v
+  national:
+    needs: fixtures
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      GH_TOKEN: ${{ github.token }}
+      PROJ_NETWORK: 'OFF'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install duckdb==1.3.2 pyproj==3.7.2 numpy==2.2.6 pyarrow==20.0.0
+      - name: Exclusive national run and pinned draft assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          for status in queued in_progress; do
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs?status=$status&per_page=100" | jq -e --argjson own "$GITHUB_RUN_ID" '[.workflow_runs[] | select(.id != $own) | select(.name|test("national.*(index|partition|canonical execution|archive staging)|geograph";"i"))] | length == 0'
+          done
+          gh api "repos/$GITHUB_REPOSITORY/releases/473121114" > release.json
+          jq -e '.draft == true and (.assets|any(.id==848229536 and .size==1306800274 and .digest=="sha256:afbac6639785d555f9ebdf2ce20c2ae6907e0cc57acd9cac82d26807ed3d0455")) and (.assets|any(.id==848229531 and .size==981604 and .digest=="sha256:49bedaba0c13b0501e701595ae7660bd265cda64013c3c51a808c9130d477284"))' release.json
+          test "$(df -PB1 . | awk 'NR==2{print $4}')" -ge 10737418240
+      - name: Retrieve the exact archived inputs once
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir archive
+          gh api -H 'Accept: application/octet-stream' "repos/$GITHUB_REPOSITORY/releases/assets/848229531" > archive/national-evidence.zip
+          gh api -H 'Accept: application/octet-stream' "repos/$GITHUB_REPOSITORY/releases/assets/848229536" > archive/national-canonical.zip
+      - name: Read-only full national node index and full projected readback
+        run: /usr/bin/time -v python columnar/national_node_index.py archive node-work
+      - name: Preserve verified node index
+        uses: actions/upload-artifact@v4
+        with:
+          name: cc001-national-node-index-p1
+          path: node-work/result/
+          retention-days: 90
+          compression-level: 0
+          if-no-files-found: error
+      - name: Preserve failure evidence
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cc001-national-node-index-p1-failure
+          path: |
+            release.json
+            node-work/result/receipt.json
+          if-no-files-found: warn
+          retention-days: 30
+  independent-readback:
+    needs: national
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install pyarrow==20.0.0
+      - uses: actions/download-artifact@v4
+        with:
+          name: cc001-national-node-index-p1
+          path: readback
+      - name: Verify preserved output hashes and counts
+        shell: bash
+        run: |
+          python - <<'PY'
+          import hashlib,json
+          from pathlib import Path
+          import pyarrow.parquet as pq
+          p=Path("readback")
+          r=json.loads((p/"receipt.json").read_text())
+          assert r["status"]=="NATIONAL_NODE_CANDIDATES_READBACK_VERIFIED"
+          assert r["verified_nodes"]==50015599 and sum(r["classification_counts"].values())==50015599
+          assert r["canonical_sha256"]=="f1f418a9f6bad68eb3382e08a67f412dfe8acfefa242ea154f802af12e4e0da2"
+          assert {x.name for x in p.glob("nodes-*.parquet")}=={f["path"] for f in r["files"]}
+          n=0
+          for f in r["files"]:
+              q=p/f["path"]
+              with q.open("rb") as a: h=hashlib.file_digest(a,"sha256").hexdigest()
+              assert q.stat().st_size==f["bytes"]<90000000 and h==f["sha256"]
+              assert pq.ParquetFile(q).metadata.num_rows==f["rows"]
+              n+=f["rows"]
+          assert n==50015599
+          assert hashlib.sha256((p/"cells.json").read_bytes()).hexdigest()==r["cell_inventory"]["sha256"]
+          assert hashlib.sha256((p/"quarantine-ledger.parquet").read_bytes()).hexdigest()=="4211ddbc441755e41d7ccc153bb806f1fdb01352fb8ffc53df2d167eeb4acf7a"
+          print(json.dumps({"verified_nodes":n,"verified_files":len(r["files"]),"node_shard_bytes":r["node_shard_bytes"],"largest_node_shard_bytes":r["largest_node_shard_bytes"],"status":"ARTIFACT_READBACK_VERIFIED"},sort_keys=True))
+          PY
