@@ -11,6 +11,7 @@ import math
 import resource
 import shutil
 import time
+import threading
 import zipfile
 from pathlib import Path
 
@@ -341,36 +342,74 @@ def quarantine_impact(db,archive,out):
 def run(archive,boundary,work):
     work.mkdir(exist_ok=False);out=work/"result";out.mkdir()
     start=time.monotonic()
+    stop=threading.Event()
+    initial_free=shutil.disk_usage(work).free
+    free_samples=[initial_free]
+    spill_peak=[0]
+    def measure():
+        while not stop.wait(2):
+            free_samples.append(shutil.disk_usage(work).free)
+            try:
+                spill_peak[0]=max(spill_peak[0],sum(p.stat().st_size for p in (work/"spill").glob("**/*") if p.is_file()))
+            except OSError:pass  # spill files can disappear between listing and stat
+    monitor=threading.Thread(target=measure,daemon=True);monitor.start()
     r={"status":"BLOCKED","canonical_sha256":DB_SHA,"node_index_sha256":NODE_ZIP[1],
        "boundary_item":BOUNDARY_ITEM,"boundary_sha256":digest(boundary),"boundary_bytes":boundary.stat().st_size,
        "coverage_verified":False,"navigation_allowed":False,"runtime_ready":False,
        "quarantine_scope":"known surviving member footprints marked; missing original geometry keeps national coverage unverified",
-       "initial_free_bytes":shutil.disk_usage(work).free}
+       "initial_free_bytes":initial_free,"stage_seconds":{},"last_verified_stage":None}
     try:
         require(r["initial_free_bytes"]>=30*1024**3,"insufficient national disk headroom")
         geoms=load_boundaries(boundary)
+        boundary_receipt=boundary.with_name("boundary-receipt.json")
+        b=json.loads(boundary_receipt.read_text())
+        require(b["status"]=="BOUNDARY_SOURCE_VERIFIED" and b["normalized"]=={"bytes":boundary.stat().st_size,"sha256":digest(boundary)},"boundary artifact identity")
+        shutil.copyfile(boundary_receipt,out/"boundary-receipt.json")
+        t=time.monotonic()
         source=prepare(archive,work,out)
         receipt=restore_index(archive/"part1.zip",work/"part1")
+        r["stage_seconds"]["restore_inputs"]=round(time.monotonic()-t,3)
+        t=time.monotonic()
         assigned=work/"assigned"
         r["assignment"]=assign_all(work/"part1",receipt,geoms,assigned)
+        r["stage_seconds"]["assignment"]=round(time.monotonic()-t,3)
+        r["last_verified_stage"]="polygon_assignment"
         print(json.dumps(r["assignment"]),flush=True)
         with duckdb.connect(str(work/"topology.duckdb")) as db:
             configure(db,work)
+            t=time.monotonic()
             init_db(db,source,assigned)
+            r["stage_seconds"]["init_db"]=round(time.monotonic()-t,3)
+            t=time.monotonic()
             r["way_index"]=way_index(db,work,geoms)
+            db.execute("CHECKPOINT")
+            r["stage_seconds"]["way_index"]=round(time.monotonic()-t,3)
+            r["last_verified_stage"]="way_index"
             print(json.dumps(r["way_index"]),flush=True)
+            t=time.monotonic()
             r["topology"]=relation_closure(db)
+            db.execute("CHECKPOINT")
+            r["stage_seconds"]["closure"]=round(time.monotonic()-t,3)
+            r["last_verified_stage"]="relation_closure"
             print(json.dumps(r["topology"]),flush=True)
+            t=time.monotonic()
             r["quarantine_impact"]=quarantine_impact(db,archive,out)
             from partition_export import export_all
             r["output"]=export_all(db,out)
+            r["stage_seconds"]["export"]=round(time.monotonic()-t,3)
+            r["last_verified_stage"]="tile_export"
         require(digest(source)==DB_SHA,"canonical changed")
         shutil.copyfile(boundary,out/"boundary.geojson")
         r["status"]="NATIONAL_TOPOLOGY_PARTITIONS_CANDIDATE_VERIFIED"
     except Exception as e:
         r["error"]=str(e);raise
     finally:
-        r.update({"elapsed_seconds":round(time.monotonic()-start,3),"peak_rss_kib":resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,
+        stop.set();monitor.join()
+        free_samples.append(shutil.disk_usage(work).free)
+        r.update({"minimum_sampled_free_bytes":min(free_samples),
+                  "peak_sampled_disk_growth_bytes":max(0,initial_free-min(free_samples)),
+                  "peak_sampled_spill_bytes":spill_peak[0],
+                  "elapsed_seconds":round(time.monotonic()-start,3),"peak_rss_kib":resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,
                   "final_free_bytes":shutil.disk_usage(work).free})
         (out/"receipt-p2.json").write_text(json.dumps(r,sort_keys=True,indent=2)+"\n")
         print(json.dumps(r,sort_keys=True),flush=True)
