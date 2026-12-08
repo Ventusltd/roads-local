@@ -1,0 +1,108 @@
+name: Job 01 Part 2 national topology generation
+on:
+  push:
+    branches: [engineering/cc001-job01-topology-p2]
+    paths: ['.github/workflows/job01-topology-p2.yml']
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: cc001-national-node-index
+  cancel-in-progress: false
+jobs:
+  fixtures:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      PROJ_NETWORK: 'OFF'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install duckdb==1.3.2 pyproj==3.7.2 numpy==2.2.6 pyarrow==20.0.0 shapely==2.1.2
+      - run: python -m unittest discover -s columnar -p test_bounded_way_index.py -v
+      - run: python -m unittest discover -s columnar -p test_physical_partition.py -v
+      - run: python -m unittest discover -s columnar -p test_national_node_index.py -v
+      - run: python -m unittest discover -s columnar -p test_national_topology.py -v
+  national:
+    needs: fixtures
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    env:
+      GH_TOKEN: ${{ github.token }}
+      PROJ_NETWORK: 'OFF'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install duckdb==1.3.2 pyproj==3.7.2 numpy==2.2.6 pyarrow==20.0.0 shapely==2.1.2
+      - name: National preflight and source pins
+        shell: bash
+        run: |
+          set -euo pipefail
+          for status in queued in_progress; do
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs?status=$status&per_page=100" | jq -e --argjson own "$GITHUB_RUN_ID" '[.workflow_runs[] | select(.id != $own) | select(.name|test("national.*(index|partition|topology|canonical execution|archive staging)|geograph";"i"))] | length == 0'
+          done
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/47957997753/artifacts" > canonical-artifacts.json
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/16145911623" > part1-artifact.json
+          jq -e '(.artifacts|any(.id==16123172050 and .expired==false and .size_in_bytes==1306800274 and .digest=="sha256:afbac6639785d555f9ebdf2ce20c2ae6907e0cc57acd9cac82d26807ed3d0455")) and (.artifacts|any(.id==16123203520 and .expired==false and .size_in_bytes==981604 and .digest=="sha256:49bedaba0c13b0501e701595ae7660bd265cda64013c3c51a808c9130d477284"))' canonical-artifacts.json
+          jq -e '.id==16145911623 and .expired==false and .size_in_bytes==860502121 and .digest=="sha256:57775cbf8d64afca846da794c8263e872b5e71d5c1aa0623cf31ae96a0168703" and .workflow_run.id==48011930043' part1-artifact.json
+          test "$(df -PB1 . | awk 'NR==2{print $4}')" -ge 42949672960
+      - name: ONS independent country polygons before national transfer
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --fail --location --max-time 600 --max-filesize 500000000 -o boundary.geojson 'https://services1.arcgis.com/ESMARspQHYMw9BZ9/arcgis/rest/services/Countries_December_2024_Boundaries_UK_BFE/FeatureServer/0/query?where=1%3D1&outFields=CTRY24CD&returnGeometry=true&outSR=4326&f=geojson'
+          PYTHONPATH=columnar python - <<'PY'
+          from national_topology import load_boundaries,digest
+          from pathlib import Path
+          p=Path("boundary.geojson");g=load_boundaries(p)
+          print("ONS country polygons",list(g),"bytes",p.stat().st_size,"SHA256",digest(p))
+          PY
+      - name: Retrieve exact canonical and verified Part One archives once
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir archive
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/16123203520/zip" > archive/national-evidence.zip
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/16123172050/zip" > archive/national-canonical.zip
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/16145911623/zip" > archive/part1.zip
+      - name: Actual national topology and geographic Parquet generation
+        run: /usr/bin/time -v python columnar/national_topology.py archive boundary.geojson node-work
+      - name: Preserve national candidate partitions
+        uses: actions/upload-artifact@v4
+        with:
+          name: cc001-national-topology-p2
+          path: node-work/result/
+          retention-days: 90
+          compression-level: 0
+          if-no-files-found: error
+      - name: Preserve failure evidence
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cc001-national-topology-p2-failure
+          path: |
+            canonical-artifacts.json
+            part1-artifact.json
+            boundary.geojson
+            node-work/result/receipt-p2.json
+          retention-days: 30
+          if-no-files-found: warn
+  independent-readback:
+    needs: national
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install duckdb==1.3.2 pyproj==3.7.2 numpy==2.2.6 pyarrow==20.0.0 shapely==2.1.2
+      - uses: actions/download-artifact@v4
+        with:
+          name: cc001-national-topology-p2
+          path: readback
+      - run: PYTHONPATH=columnar python -c 'import json; from pathlib import Path; from partition_export import verify_artifact; print(json.dumps(verify_artifact(Path("readback")),sort_keys=True))'
