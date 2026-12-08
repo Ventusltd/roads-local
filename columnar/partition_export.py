@@ -109,15 +109,21 @@ def export_all(db,out):
                 require(shutil.disk_usage(out).free>FLOOR,"export disk headroom")
         flush()
     require(count==expected,"export record count mismatch")
-    total=largest=files=0;by_kind={k:0 for k in ("nodes","ways","relations")};owners=0
+    total=largest=files=0;sizes=[];by_kind={k:0 for k in ("nodes","ways","relations")};owners=0
     with inv.open() as f:
         for line in f:
-            a=json.loads(line);total+=a["bytes"];largest=max(largest,a["bytes"]);files+=1
+            a=json.loads(line);total+=a["bytes"];largest=max(largest,a["bytes"]);files+=1;sizes.append(a["bytes"])
             for k,n in a["counts"].items():by_kind[k]+=n
             owners+=a["primary_owners"]
     require(sum(by_kind.values())==count,"inventory count mismatch")
+    sizes.sort()
+    from statistics import median
+    from math import ceil
+    distribution={"le_1MB":sum(n<=1000000 for n in sizes),"gt_1MB_le_5MB":sum(1000000<n<=5000000 for n in sizes),"gt_5MB_lt_90MB":sum(n>5000000 for n in sizes)}
     return {"files":files,"tiles":tile_count,"rows":count,"record_counts":by_kind,"primary_owners":owners,
       "bytes":total,"largest_file_bytes":largest,"average_file_bytes":total/files,
+      "median_file_bytes":median(sizes),"p95_file_bytes":sizes[ceil(0.95*files)-1],
+      "size_distribution":distribution,
       "inventory_sha256":digest(inv),"exclusions_sha256":digest(out/"exclusions.parquet"),
       "schema":"complete-original-ways.v1+candidate-ownership","tile_parts_required":True}
 
