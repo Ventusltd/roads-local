@@ -1,0 +1,99 @@
+name: Canonical national archive staging
+on:
+  push:
+    branches: [engineering/cc001-a05-archive-stage-03]
+    paths:
+      - 'columnar/verify_canonical_archive.py'
+      - 'columnar/test_verify_canonical_archive.py'
+      - '.github/workflows/a05-canonical-archive.yml'
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12'
+      - run: python -m unittest discover -s columnar -p 'test_verify_canonical_archive.py' -v
+  stage-draft:
+    needs: test
+    if: contains(github.event.head_commit.message, '[stage-canonical-draft]')
+    concurrency:
+      group: cc001-canonical-archive-47957997753
+      cancel-in-progress: false
+    permissions:
+      actions: read
+      contents: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: Ventusltd/roads-local
+      TAG: cc001-canonical-archive-47957997753
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Check identity, storage and absence of prior release
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = "$GH_REPO"
+          test "$(df --output=avail -B1 . | tail -1)" -ge 5368709120
+          mkdir archive readback
+          gh api --paginate "repos/$GH_REPO/releases?per_page=100" | jq -s -e --arg tag "$TAG" 'flatten | all(.tag_name != $tag)'
+          refs="$(git ls-remote --tags https://github.com/$GH_REPO.git "refs/tags/$TAG")"
+          test -z "$refs"
+          for id in 16123172050 16123203520; do
+            gh api "repos/$GH_REPO/actions/artifacts/$id" > "archive/$id.json"
+          done
+          jq -e '.id == 16123172050 and .expired == false and .size_in_bytes == 1306800274 and .digest == "sha256:afbac6639785d555f9ebdf2ce20c2ae6907e0cc57acd9cac82d26807ed3d0455" and .workflow_run.id == 47957997753' archive/16123172050.json
+          jq -e '.id == 16123203520 and .expired == false and .size_in_bytes == 981604 and .digest == "sha256:49bedaba0c13b0501e701595ae7660bd265cda64013c3c51a808c9130d477284" and .workflow_run.id == 47957997753' archive/16123203520.json
+      - name: Retrieve exact archives once, verify ZIP, inner database and evidence
+        run: |
+          set -euo pipefail
+          gh api "repos/$GH_REPO/actions/artifacts/16123203520/zip" > archive/national-evidence.zip
+          sleep 10
+          gh api "repos/$GH_REPO/actions/artifacts/16123172050/zip" > archive/national-canonical.zip
+          python columnar/verify_canonical_archive.py archive | tee archive/archive-receipt.json
+      - name: Stage draft only (no publication or clobber)
+        run: |
+          set -euo pipefail
+          cat > archive/NOTES.md <<'EOF'
+          CC-001 national canonical archive, source workflow 47957997753 and artifacts 16123172050/16123203520.
+          Data: © OpenStreetMap contributors, ODbL 1.0: https://www.openstreetmap.org/copyright
+          Preserves exact canonical DuckDB, provenance and quarantine evidence.
+          Not a runtime dataset or claim of complete geographical coverage or navigation eligibility.
+          Draft archival staging only. No public release or promotion authorised by this workflow.
+          EOF
+          gh release create "$TAG" --draft --latest=false --target 44a0164657cf666d869b3fe9808c1bda18136a10 --title "CC-001 canonical archive (draft)" --notes-file archive/NOTES.md archive/national-evidence.zip archive/national-canonical.zip archive/archive-receipt.json
+          gh api --paginate "repos/$GH_REPO/releases?per_page=100" | jq -s --arg tag "$TAG" 'flatten | map(select(.tag_name == $tag)) | if length == 1 then .[0] else error("ambiguous draft") end' > archive/release.json
+          jq -e '.draft == true and .published_at == null and (.assets | length == 3)' archive/release.json
+          jq -e '.assets | any(.name == "national-canonical.zip" and .size == 1306800274 and .digest == "sha256:afbac6639785d555f9ebdf2ce20c2ae6907e0cc57acd9cac82d26807ed3d0455" and .state == "uploaded")' archive/release.json
+          jq -e '.assets | any(.name == "national-evidence.zip" and .size == 981604 and .digest == "sha256:49bedaba0c13b0501e701595ae7660bd265cda64013c3c51a808c9130d477284" and .state == "uploaded")' archive/release.json
+      - name: Independently read back draft assets by release asset ID
+        run: |
+          set -euo pipefail
+          for name in national-evidence.zip national-canonical.zip archive-receipt.json; do
+            id="$(jq -er --arg name "$name" '.assets[] | select(.name == $name) | .id' archive/release.json)"
+            gh api -H "Accept: application/octet-stream" "repos/$GH_REPO/releases/assets/$id" > "readback/$name"
+            sleep 10
+          done
+          cmp archive/archive-receipt.json readback/archive-receipt.json
+          python columnar/verify_canonical_archive.py readback | tee readback/readback-receipt.json
+          cmp archive/archive-receipt.json readback/readback-receipt.json
+          jq '{id,tag_name,html_url,draft,published_at,immutable,assets:[.assets[]|{id,name,size,digest,state}]}' archive/release.json
+      - name: Retain small evidence only
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: archive-stage-receipt-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            archive/*.json
+            readback/readback-receipt.json
+          if-no-files-found: warn
+          retention-days: 30
