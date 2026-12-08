@@ -286,7 +286,12 @@ def relation_closure(db,owner_work=None,owner_floor=FLOOR):
         db.execute("""CREATE TABLE owned AS SELECT *,row_number() OVER(PARTITION BY kind,id ORDER BY geometric DESC,crs,i,j)=1 AS primary_owner FROM membership""")
     else:
         from indexed_ownership import reduce_owners
-        print(json.dumps({"indexed_ownership":reduce_owners(db,owner_work,floor=owner_floor)}),flush=True)
+        reduced=reduce_owners(db,owner_work,floor=owner_floor)
+        from bounded_owner_audit import audit_owned
+        audit=audit_owned(db,owner_work/"independent-audit.sqlite",floor=owner_floor)
+        require((audit["rows"],audit["owners"])==(reduced["rows"],reduced["owners"]),"ownership audit accounting")
+        (owner_work/"independent-audit.json").write_text(json.dumps(audit,sort_keys=True)+"\n")
+        print(json.dumps({"indexed_ownership":reduced,"independent_ownership_audit":audit}),flush=True)
     counts={}
     for kind in ("nodes","ways","relations"):
         n,owners,geo=db.execute("SELECT count(*),count(*) FILTER(WHERE primary_owner),count(*) FILTER(WHERE geometric) FROM owned WHERE kind=?",[kind]).fetchone()
@@ -337,7 +342,12 @@ def quarantine_impact(db,archive,out):
         "known_cells_sha256":digest(out/"quarantine-known-cells.parquet"),
         "missing_original_geometry":True,"all_other_cells_not_certified_complete":True}
 
-def run(archive,boundary,work):
+def run(archive,boundary,work,*,stage,producer_commit,checkpoint=None,trusted_sha=None):
+    from national_assignment_stage import contract_for, classify_and_seal, recover
+    require(stage in ("classify","resume"),"explicit stage required")
+    require((stage=="classify" and checkpoint is None and trusted_sha is None)
+        or (stage=="resume" and checkpoint is not None and trusted_sha is not None),
+        "resume requires external checkpoint and trusted SHA")
     work.mkdir(exist_ok=False);out=work/"result";out.mkdir()
     start=time.monotonic()
     stop=threading.Event()
@@ -362,16 +372,25 @@ def run(archive,boundary,work):
         boundary_receipt=boundary.with_name("boundary-receipt.json")
         b=json.loads(boundary_receipt.read_text())
         require(b["status"]=="BOUNDARY_SOURCE_VERIFIED" and b["normalized"]=={"bytes":boundary.stat().st_size,"sha256":digest(boundary)},"boundary artifact identity")
+        require(digest(boundary)=="c12009ef177bf62f340bb8710ca3efb70a6181c4a53af8907ac210ec0d2a7060","independent boundary pin")
         shutil.copyfile(boundary_receipt,out/"boundary-receipt.json")
         t=time.monotonic()
         source=prepare(archive,work,out)
         receipt=restore_index(archive/"part1.zip",work/"part1")
         r["stage_seconds"]["restore_inputs"]=round(time.monotonic()-t,3)
         t=time.monotonic()
-        assigned=work/"assigned"
-        r["assignment"]=assign_all(work/"part1",receipt,geoms,assigned)
-        r["stage_seconds"]["assignment"]=round(time.monotonic()-t,3)
-        r["last_verified_stage"]="polygon_assignment"
+        contract=contract_for(producer_commit,DB_SHA,NODE_ZIP[1],digest(boundary),receipt["verified_nodes"])
+        if stage=="classify":
+            assigned=work/"assigned"
+            r["assignment"]=classify_and_seal(work/"part1",receipt,geoms,assigned,contract)
+            r["stage_seconds"]["assignment"]=round(time.monotonic()-t,3)
+            r["last_verified_stage"]="polygon_assignment_sealed"
+            r["status"]="ASSIGNMENT_SEALED_AWAITING_INDEPENDENT_READBACK"
+            return r
+        assigned=checkpoint
+        r["assignment"]=recover(work/"part1",receipt,geoms,assigned,contract,trusted_sha)
+        r["stage_seconds"]["assignment_readback"]=round(time.monotonic()-t,3)
+        r["last_verified_stage"]="polygon_assignment_readback_verified"
         print(json.dumps(r["assignment"]),flush=True)
         with duckdb.connect(str(work/"topology.duckdb")) as db:
             configure(db,work)
@@ -415,4 +434,11 @@ def run(archive,boundary,work):
 if __name__=="__main__":
     p=argparse.ArgumentParser()
     p.add_argument("archive",type=Path);p.add_argument("boundary",type=Path);p.add_argument("work",type=Path)
-    a=p.parse_args();run(a.archive.resolve(),a.boundary.resolve(),a.work.resolve())
+    p.add_argument("--stage",choices=("classify","resume"),required=True)
+    p.add_argument("--producer-commit",required=True)
+    p.add_argument("--checkpoint",type=Path)
+    p.add_argument("--trusted-sha")
+    a=p.parse_args()
+    run(a.archive.resolve(),a.boundary.resolve(),a.work.resolve(),stage=a.stage,
+        producer_commit=a.producer_commit,checkpoint=a.checkpoint.resolve() if a.checkpoint else None,
+        trusted_sha=a.trusted_sha)
