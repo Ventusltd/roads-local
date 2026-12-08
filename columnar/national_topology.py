@@ -221,17 +221,11 @@ def way_index(db,work,geoms):
     raw=work/"way_geo.csv"
     with raw.open("w",newline="") as f:
         emit=csv.writer(f).writerow
-        cursor=db.execute("""SELECT w.way_id,w.ordinal,w.node_id,a.lon_e7,a.lat_e7,
-             a.gb_x_mm,a.gb_y_mm,a.itm_x_mm,a.itm_y_mm,m.mask
-             FROM src.way_nodes w JOIN assigned a ON w.node_id=a.id
-             JOIN way_masks m ON m.way_id=w.way_id ORDER BY w.way_id,w.ordinal""")
-        def rows():
-            while True:
-                b=cursor.fetchmany(BATCH)
-                if not b:return
-                require(shutil.disk_usage(work).free>FLOOR,"way index disk headroom")
-                yield from b
-        stats=stream_way_cells(rows(),emit,geoms)
+        from indexed_way_reader import indexed_rows
+        staging={}
+        stats=stream_way_cells(indexed_rows(db,work/"way-lookup.sqlite",
+            COUNTS["ways"],COUNTS["way_nodes"],staging,floor=FLOOR),emit,geoms)
+        stats["indexed_processing"]=staging
     require((stats["ways"],stats["references"])==(COUNTS["ways"],COUNTS["way_nodes"]),"way/ref count")
     db.execute("""CREATE TABLE way_geo AS SELECT * FROM read_csv(?,header=false,
       columns={'crs':'UTINYINT','i':'INTEGER','j':'INTEGER','id':'BIGINT'},auto_detect=false,strict_mode=true)""",[str(raw)])
@@ -239,7 +233,7 @@ def way_index(db,work,geoms):
     require(db.execute("SELECT count(*) FROM way_geo").fetchone()[0]==stats["way_cell_rows"],"way cell count")
     return stats
 
-def relation_closure(db):
+def relation_closure(db,owner_work=None,owner_floor=FLOOR):
     # A relation is seeded by every geographical member. Ancestors then all
     # descendants are closed using recursive UNION DISTINCT (cycle safe).
     db.execute("""CREATE TABLE rel_seed AS
@@ -288,7 +282,11 @@ def relation_closure(db):
        UNION ALL SELECT crs,i,j,'relations',id FROM rel_seed""")
     db.execute("""CREATE TABLE membership AS SELECT m.*,g.id IS NOT NULL AS geometric
        FROM tile_members m LEFT JOIN geometry_seeds g USING(crs,i,j,kind,id)""")
-    db.execute("""CREATE TABLE owned AS SELECT *,row_number() OVER(PARTITION BY kind,id ORDER BY geometric DESC,crs,i,j)=1 AS primary_owner FROM membership""")
+    if owner_work is None:
+        db.execute("""CREATE TABLE owned AS SELECT *,row_number() OVER(PARTITION BY kind,id ORDER BY geometric DESC,crs,i,j)=1 AS primary_owner FROM membership""")
+    else:
+        from indexed_ownership import reduce_owners
+        print(json.dumps({"indexed_ownership":reduce_owners(db,owner_work,floor=owner_floor)}),flush=True)
     counts={}
     for kind in ("nodes","ways","relations"):
         n,owners,geo=db.execute("SELECT count(*),count(*) FILTER(WHERE primary_owner),count(*) FILTER(WHERE geometric) FROM owned WHERE kind=?",[kind]).fetchone()
@@ -387,7 +385,7 @@ def run(archive,boundary,work):
             r["last_verified_stage"]="way_index"
             print(json.dumps(r["way_index"]),flush=True)
             t=time.monotonic()
-            r["topology"]=relation_closure(db)
+            r["topology"]=relation_closure(db,work/"owner-stage")
             db.execute("CHECKPOINT")
             r["stage_seconds"]["closure"]=round(time.monotonic()-t,3)
             r["last_verified_stage"]="relation_closure"
