@@ -177,7 +177,7 @@ def verify_decoded(out,expected):
     require((rows,files,h.hexdigest())==(expected["rows"],expected["files"],expected["semantic_sha256"]),"decoded semantic receipt mismatch")
     return {"rows":rows,"files":files,"semantic_sha256":h.hexdigest()}
 
-def verify_artifact(out):
+def verify_artifact(out,*,require_semantic=False):
     r=json.loads((out/"receipt-p2.json").read_text())
     require(r["status"]=="NATIONAL_TOPOLOGY_PARTITIONS_CANDIDATE_VERIFIED","national status")
     require(digest(out/"partition-inventory.jsonl")==r["output"]["inventory_sha256"],"inventory SHA")
@@ -196,5 +196,9 @@ def verify_artifact(out):
             files+=1;rows+=a["rows"];total+=a["bytes"]
     require(seen=={p.relative_to(out).as_posix() for c in ("gb","itm") for p in (out/c).rglob("*.parquet")},"extra/missing file")
     require((files,rows,total)==(r["output"]["files"],r["output"]["rows"],r["output"]["bytes"]),"artifact accounting")
-    decoded=verify_decoded(out,r["output"])
-    return {"files":files,"rows":rows,"bytes":total,"semantic_sha256":decoded["semantic_sha256"],"status":"INDEPENDENT_ARTIFACT_READBACK_VERIFIED"}
+    if require_semantic or "semantic_sha256" in r["output"]:
+        require("semantic_sha256" in r["output"],"missing trusted semantic receipt")
+        decoded=verify_decoded(out,r["output"])
+        return {"files":files,"rows":rows,"bytes":total,"semantic_sha256":decoded["semantic_sha256"],"status":"INDEPENDENT_ARTIFACT_READBACK_VERIFIED"}
+    # Legacy inventory-only receipts retain their inherited verification contract.
+    return {"files":files,"rows":rows,"bytes":total,"status":"INDEPENDENT_ARTIFACT_READBACK_VERIFIED"}

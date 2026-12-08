@@ -139,20 +139,25 @@ def configure(db,work):
     db.execute("SET temp_directory=?",[str(work/"spill")])
     db.execute("SET max_temp_directory_size='30GB'")
 
-def init_db(db,canonical,assigned):
+def init_db(db,canonical,assigned,way_stage=None):
     db.execute("ATTACH '"+str(canonical).replace("'","''")+"' AS src (READ_ONLY)")
     db.read_parquet(str(assigned/"nodes-*.parquet")).create_view("assigned")
-    # source ID and coordinates independently reconcile; original tags stay in canonical DB.
-    require(db.execute("SELECT count(*) FROM assigned").fetchone()[0]==COUNTS["nodes"],"assigned count")
-    for sql in [
-      "SELECT count(*) FROM (SELECT id FROM assigned GROUP BY id HAVING count(*)!=1)",
-      "SELECT count(*) FROM src.nodes n ANTI JOIN assigned a ON n.id=a.id AND n.lon_e7=a.lon_e7 AND n.lat_e7=a.lat_e7",
-      "SELECT count(*) FROM assigned a ANTI JOIN src.nodes n ON n.id=a.id AND n.lon_e7=a.lon_e7 AND n.lat_e7=a.lat_e7"]:
-        require(db.execute(sql).fetchone()[0]==0,"node identity mismatch")
-    db.execute("""CREATE TABLE way_masks AS SELECT w.way_id,bit_or(a.crs_mask) AS mask,
-      count(*) AS refs FROM src.way_nodes w JOIN assigned a ON w.node_id=a.id GROUP BY w.way_id""")
-    require(db.execute("SELECT count(*),sum(refs) FROM way_masks").fetchone()==(COUNTS["ways"],COUNTS["way_nodes"]),"way accounting")
-    require(db.execute("SELECT count(*) FROM src.ways w ANTI JOIN way_masks m ON w.id=m.way_id").fetchone()[0]==0,"missing ways")
+    if way_stage is not None:
+        from national_way_stage import prepare_way_stage
+        stats=prepare_way_stage(db,way_stage,COUNTS,floor=FLOOR)
+    else:
+        stats=None
+        # source ID and coordinates independently reconcile; original tags stay in canonical DB.
+        require(db.execute("SELECT count(*) FROM assigned").fetchone()[0]==COUNTS["nodes"],"assigned count")
+        for sql in [
+          "SELECT count(*) FROM (SELECT id FROM assigned GROUP BY id HAVING count(*)!=1)",
+          "SELECT count(*) FROM src.nodes n ANTI JOIN assigned a ON n.id=a.id AND n.lon_e7=a.lon_e7 AND n.lat_e7=a.lat_e7",
+          "SELECT count(*) FROM assigned a ANTI JOIN src.nodes n ON n.id=a.id AND n.lon_e7=a.lon_e7 AND n.lat_e7=a.lat_e7"]:
+            require(db.execute(sql).fetchone()[0]==0,"node identity mismatch")
+        db.execute("""CREATE TABLE way_masks AS SELECT w.way_id,bit_or(a.crs_mask) AS mask,
+          count(*) AS refs FROM src.way_nodes w JOIN assigned a ON w.node_id=a.id GROUP BY w.way_id""")
+        require(db.execute("SELECT count(*),sum(refs) FROM way_masks").fetchone()==(COUNTS["ways"],COUNTS["way_nodes"]),"way accounting")
+        require(db.execute("SELECT count(*) FROM src.ways w ANTI JOIN way_masks m ON w.id=m.way_id").fetchone()[0]==0,"missing ways")
     db.execute("""CREATE TABLE node_geo AS
       SELECT 0::UTINYINT AS crs,gb_i::INTEGER AS i,gb_j::INTEGER AS j,id, true AS owner FROM assigned WHERE (crs_mask&1)!=0
       UNION ALL SELECT 1::UTINYINT,itm_i,itm_j,id,(crs_mask&1)=0 FROM assigned WHERE (crs_mask&2)!=0""")
@@ -164,6 +169,7 @@ def init_db(db,canonical,assigned):
           AND (dx=0 OR {p}_x_mm%{PITCH_MM}=0)
           AND (dy=0 OR {p}_y_mm%{PITCH_MM}=0)""")
     print("node geographical incidence ready",flush=True)
+    return stats
 
 def stream_way_cells(rows,emit,geoms):
     """Original ordered segments, complete ways. Outside-only segments get
@@ -217,14 +223,15 @@ def stream_way_cells(rows,emit,geoms):
         if stats["ways"]%1000000==0:print("ways",stats["ways"],"refs",stats["references"],flush=True)
     return stats
 
-def way_index(db,work,geoms):
+def way_index(db,work,geoms,prepared=None):
     raw=work/"way_geo.csv"
     with raw.open("w",newline="") as f:
         emit=csv.writer(f).writerow
-        from indexed_way_reader import indexed_rows
+        from indexed_way_reader import indexed_rows,prepared_rows
         staging={}
-        stats=stream_way_cells(indexed_rows(db,work/"way-lookup.sqlite",
-            COUNTS["ways"],COUNTS["way_nodes"],staging,floor=FLOOR),emit,geoms)
+        rows=(indexed_rows(db,work/"way-lookup.sqlite",COUNTS["ways"],COUNTS["way_nodes"],staging,floor=FLOOR)
+              if prepared is None else prepared_rows(prepared,COUNTS["ways"],COUNTS["way_nodes"],staging,floor=FLOOR))
+        stats=stream_way_cells(rows,emit,geoms)
         stats["indexed_processing"]=staging
     require((stats["ways"],stats["references"])==(COUNTS["ways"],COUNTS["way_nodes"]),"way/ref count")
     db.execute("""CREATE TABLE way_geo AS SELECT * FROM read_csv(?,header=false,
@@ -378,7 +385,8 @@ def run(archive,boundary,work,*,stage,producer_commit,checkpoint=None,trusted_sh
         require(digest(boundary)=="c12009ef177bf62f340bb8710ca3efb70a6181c4a53af8907ac210ec0d2a7060","independent boundary pin")
         shutil.copyfile(boundary_receipt,out/"boundary-receipt.json")
         t=time.monotonic()
-        source=prepare(archive,work,out)
+        if stage=="resume":
+            source=prepare(archive,work,out)
         receipt=restore_index(archive/"part1.zip",work/"part1")
         r["stage_seconds"]["restore_inputs"]=round(time.monotonic()-t,3)
         t=time.monotonic()
@@ -398,10 +406,11 @@ def run(archive,boundary,work,*,stage,producer_commit,checkpoint=None,trusted_sh
         with duckdb.connect(str(work/"topology.duckdb")) as db:
             configure(db,work)
             t=time.monotonic()
-            init_db(db,source,assigned)
+            way_stage=work/"way-lookup.sqlite"
+            r["way_mask_stage"]=init_db(db,source,assigned,way_stage=way_stage)
             r["stage_seconds"]["init_db"]=round(time.monotonic()-t,3)
             t=time.monotonic()
-            r["way_index"]=way_index(db,work,geoms)
+            r["way_index"]=way_index(db,work,geoms,prepared=way_stage)
             db.execute("CHECKPOINT")
             r["stage_seconds"]["way_index"]=round(time.monotonic()-t,3)
             r["last_verified_stage"]="way_index"
@@ -411,6 +420,9 @@ def run(archive,boundary,work,*,stage,producer_commit,checkpoint=None,trusted_sh
             cell_stage=work/"cell-stage.sqlite"
             r["membership_stage"]=build_membership(db,cell_stage,COUNTS,QUARANTINED,floor=FLOOR)
             r["topology"]=finish_ownership(db,work/"owner-stage")
+            audit=work/"owner-stage"/"independent-audit.json"
+            shutil.copyfile(audit,out/"independent-owner-audit.json")
+            r["ownership_audit_sha256"]=digest(audit)
             db.execute("CHECKPOINT")
             r["stage_seconds"]["closure"]=round(time.monotonic()-t,3)
             r["last_verified_stage"]="relation_closure"

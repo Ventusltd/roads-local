@@ -106,11 +106,11 @@ def build_membership(db,path,counts,quarantined,*,floor=5*1024**3,block=BLOCK):
                     s.execute("INSERT INTO mem SELECT kind,id,1 FROM seed WHERE crs=? AND i=? AND j=?",cell)
                     s.execute("""INSERT INTO mem SELECT 'relations',r.id,
                         EXISTS(SELECT 1 FROM rseed z WHERE z.id=r.id) FROM rels r""")
-                    s.execute("""INSERT OR IGNORE INTO mem SELECT 'ways',m.member
+                    s.execute("""INSERT OR IGNORE INTO mem SELECT 'ways',m.member,0
                         FROM rels r CROSS JOIN rm m ON m.parent=r.id AND m.kind='way'""")
-                    s.execute("""INSERT OR IGNORE INTO mem SELECT 'nodes',m.member
+                    s.execute("""INSERT OR IGNORE INTO mem SELECT 'nodes',m.member,0
                         FROM rels r CROSS JOIN rm m ON m.parent=r.id AND m.kind='node'""")
-                    s.execute("""INSERT OR IGNORE INTO mem SELECT 'nodes',w.member
+                    s.execute("""INSERT OR IGNORE INTO mem SELECT 'nodes',w.member,0
                         FROM mem g CROSS JOIN wr w ON w.parent=g.id WHERE g.kind='ways'""")
                     # Independently reject missing dependencies and extra canonical identities.
                     checks=[

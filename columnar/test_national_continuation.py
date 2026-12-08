@@ -90,3 +90,23 @@ class ActualPath(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError,"canonical identity"):
                     build_membership(db,root/"cells.sqlite",counts,QUARANTINED,floor=0,block=2)
             finally: db.close()
+
+    def test_way_mask_stage_and_prepared_reader_exact(self):
+        from national_way_stage import prepare_way_stage
+        from indexed_way_reader import prepared_rows
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);db=TopologyTest().fixture(root)
+            try:
+                db.execute("""CREATE TABLE assigned AS SELECT id,lon_e7,lat_e7,
+                    id*100 AS gb_x_mm,id*200 AS gb_y_mm,NULL::BIGINT AS itm_x_mm,
+                    NULL::BIGINT AS itm_y_mm,1::UTINYINT AS crs_mask FROM src.nodes""")
+                counts={"nodes":3,"ways":2,"way_nodes":4}
+                stats=prepare_way_stage(db,root/"ways.sqlite",counts,floor=0,block=2)
+                rows=list(prepared_rows(root/"ways.sqlite",2,4,{},budget=2,block=2,floor=0))
+                self.assertEqual(stats["refs"],4)
+                self.assertEqual([r[:3] for r in rows],[(11,0,1),(11,1,2),(12,0,2),(12,1,3)])
+                self.assertEqual([r[9] for r in rows],[1,1,1,1])
+                db.execute("UPDATE assigned SET lon_e7=lon_e7+1 WHERE id=2")
+                with self.assertRaisesRegex(ValueError,"identity mismatch"):
+                    prepare_way_stage(db,root/"bad.sqlite",counts,floor=0,block=2)
+            finally:db.close()
