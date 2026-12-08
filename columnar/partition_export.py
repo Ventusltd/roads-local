@@ -1,0 +1,143 @@
+"""Native complete-original-ways candidate file export.
+Extra columns are engineering metadata; inherited native fields unchanged.
+All parts of a tile must be admitted together; no standalone partial graph.
+"""
+import json
+import shutil
+from pathlib import Path
+import re
+import numpy as np
+import pyarrow as pa
+import pyarrow.parquet as pq
+from national_node_index import digest, require, DB_SHA, BATCH
+from physical_partition import PITCH_MM
+from national_topology import CRS,FLOOR,QUARANTINED
+
+PREFERRED=5000000
+HARD=90000000
+
+def tile_id(crs,i,j):
+    return json.dumps(["vedic.tile.v1","roads-local",DB_SHA,CRS[crs],
+        "complete-original-ways.v1",2048,0,0,i,j],separators=(",",":"))
+
+def records(db):
+    # Original JSON tags, ordered refs, string identifiers (JS safe).
+    db.execute("""CREATE TABLE way_records AS
+       SELECT w.id,json_object('id',CAST(w.id AS VARCHAR),'tags',CAST(w.tags AS JSON),
+          'nodes',list(CAST(n.node_id AS VARCHAR) ORDER BY n.ordinal))::VARCHAR AS record_json
+       FROM src.ways w JOIN src.way_nodes n ON n.way_id=w.id GROUP BY w.id,w.tags""")
+    db.execute("""CREATE TABLE relation_records AS
+       SELECT r.id,json_object('id',CAST(r.id AS VARCHAR),'tags',CAST(r.tags AS JSON),
+           'members',coalesce(m.members,'[]'::JSON))::VARCHAR AS record_json
+       FROM src.relations r LEFT JOIN (
+         SELECT relation_id,to_json(list(json_object('type',member_type,'ref',CAST(member_id AS VARCHAR),
+                      'role',CAST(role_json AS JSON)) ORDER BY ordinal)) AS members
+         FROM src.relation_members GROUP BY relation_id) m ON m.relation_id=r.id""")
+    return db.execute("""WITH data AS (
+       SELECT o.crs,o.i,o.j,o.kind,o.id,o.geometric,o.primary_owner,
+          json_object('id',CAST(n.id AS VARCHAR),'lat',n.lat_e7/10000000.0,'lon',n.lon_e7/10000000.0,
+                      'tags',CAST(n.tags AS JSON))::VARCHAR AS record_json
+          FROM owned o JOIN src.nodes n ON o.kind='nodes' AND o.id=n.id
+       UNION ALL SELECT o.crs,o.i,o.j,o.kind,o.id,o.geometric,o.primary_owner,w.record_json
+          FROM owned o JOIN way_records w ON o.kind='ways' AND o.id=w.id
+       UNION ALL SELECT o.crs,o.i,o.j,o.kind,o.id,o.geometric,o.primary_owner,r.record_json
+          FROM owned o JOIN relation_records r ON o.kind='relations' AND o.id=r.id)
+       SELECT crs,i AS tile_i,j AS tile_j,kind AS record_type,CAST(id AS VARCHAR) AS osm_id,
+       (row_number() OVER(PARTITION BY crs,i,j,kind ORDER BY id)-1)::BIGINT AS source_ordinal,
+       record_json,geometric,primary_owner FROM data ORDER BY crs,tile_i,tile_j,record_type,id""")
+
+def slices(reader):
+    for b in reader:
+        a=[b.column(k).to_numpy() for k in ("crs","tile_i","tile_j")]
+        cuts=np.flatnonzero((a[0][1:]!=a[0][:-1])|(a[1][1:]!=a[1][:-1])|(a[2][1:]!=a[2][:-1]))+1
+        starts=[0,*cuts.tolist(),len(a[0])]
+        for left,right in zip(starts,starts[1:]):
+            key=tuple(int(x[left]) for x in a)
+            yield key,b.slice(left,right-left)
+
+def write_part(table,out,key,seq,inventory):
+    c,i,j=key
+    path=out/("gb" if c==0 else "itm")/str(i)/str(j)/f"part-{seq:05d}.parquet"
+    path.parent.mkdir(parents=True,exist_ok=True)
+    require(not path.exists(),"duplicate physical filename")
+    pq.write_table(table,path,compression="zstd",row_group_size=BATCH,use_dictionary=False)
+    n=path.stat().st_size
+    if n>PREFERRED and table.num_rows>1:
+        path.unlink()
+        mid=table.num_rows//2
+        seq=write_part(table.slice(0,mid),out,key,seq,inventory)
+        return write_part(table.slice(mid),out,key,seq,inventory)
+    require(0<n<HARD,"single-record file reaches hard ceiling")
+    # Independently decode every byte of every generated row.
+    actual=pq.ParquetFile(path).read()
+    require(actual.equals(table),"output full row readback mismatch")
+    pf=pq.ParquetFile(path)
+    require(all(pf.metadata.row_group(i).column(j).compression=="ZSTD"
+      for i in range(pf.metadata.num_row_groups) for j in range(pf.metadata.num_columns)),"output compression")
+    types=table.column("record_type").to_pylist()
+    counts={k:types.count(k) for k in ("nodes","ways","relations")}
+    inventory.write(json.dumps({"path":path.relative_to(out).as_posix(),"tile_id":tile_id(*key),
+       "crs":CRS[c],"i":i,"j":j,"part":seq,"bytes":n,"sha256":digest(path),
+       "rows":table.num_rows,"counts":counts,"primary_owners":sum(table.column("primary_owner").to_pylist()),
+       "bounds_m":[i*2048,j*2048,(i+1)*2048,(j+1)*2048],
+       "adjacent_tile_ids":[tile_id(c,i+dx,j+dy) for dx,dy in ((-1,0),(0,-1),(0,1),(1,0))]},
+       separators=(",",":"),sort_keys=True)+"\n")
+    return seq+1
+
+def export_all(db,out):
+    expected=db.execute("SELECT count(*) FROM owned").fetchone()[0]
+    db.sql("SELECT * FROM exclusions ORDER BY kind,id").write_parquet(str(out/"exclusions.parquet"),compression="zstd")
+    require((out/"exclusions.parquet").stat().st_size<HARD,"exclusion ledger too large")
+    r=records(db)
+    count=0;tile_count=0;seq=0;current=None;pending=[];size=0
+    inv=out/"partition-inventory.jsonl"
+    with inv.open("w") as f:
+        def flush():
+            nonlocal pending,size,seq,count
+            if pending:
+                table=pa.Table.from_batches(pending)
+                seq=write_part(table,out,current,seq,f)
+                count+=table.num_rows
+                pending=[];size=0
+        for key,b in slices(r.fetch_record_batch(BATCH)):
+            if key!=current:
+                flush();current=key;seq=0;tile_count+=1
+            if size+b.num_rows>BATCH:flush()
+            pending.append(b);size+=b.num_rows
+            if size>=BATCH:flush()
+            if tile_count%1000==0:
+                require(shutil.disk_usage(out).free>FLOOR,"export disk headroom")
+        flush()
+    require(count==expected,"export record count mismatch")
+    total=largest=files=0;by_kind={k:0 for k in ("nodes","ways","relations")};owners=0
+    with inv.open() as f:
+        for line in f:
+            a=json.loads(line);total+=a["bytes"];largest=max(largest,a["bytes"]);files+=1
+            for k,n in a["counts"].items():by_kind[k]+=n
+            owners+=a["primary_owners"]
+    require(sum(by_kind.values())==count,"inventory count mismatch")
+    return {"files":files,"tiles":tile_count,"rows":count,"record_counts":by_kind,"primary_owners":owners,
+      "bytes":total,"largest_file_bytes":largest,"average_file_bytes":total/files,
+      "inventory_sha256":digest(inv),"exclusions_sha256":digest(out/"exclusions.parquet"),
+      "schema":"complete-original-ways.v1+candidate-ownership","tile_parts_required":True}
+
+def verify_artifact(out):
+    r=json.loads((out/"receipt-p2.json").read_text())
+    require(r["status"]=="NATIONAL_TOPOLOGY_PARTITIONS_CANDIDATE_VERIFIED","national status")
+    require(digest(out/"partition-inventory.jsonl")==r["output"]["inventory_sha256"],"inventory SHA")
+    require(digest(out/"exclusions.parquet")==r["output"]["exclusions_sha256"],"exclusion SHA")
+    require(digest(out/"quarantine-ledger.parquet")==__import__("national_node_index").LEDGER,"ledger SHA")
+    require(digest(out/"boundary.geojson")==r["boundary_sha256"],"boundary SHA")
+    files=rows=total=0;seen=set()
+    with (out/"partition-inventory.jsonl").open() as f:
+        for line in f:
+            a=json.loads(line);p=out/a["path"]
+            require(p.resolve().is_relative_to(out.resolve()) and a["path"] not in seen,"bad locator")
+            seen.add(a["path"])
+            require(p.stat().st_size==a["bytes"]<HARD and digest(p)==a["sha256"],"artifact bytes")
+            pf=pq.ParquetFile(p)
+            require(pf.metadata.num_rows==a["rows"],"artifact rows")
+            files+=1;rows+=a["rows"];total+=a["bytes"]
+    require(seen=={p.relative_to(out).as_posix() for c in ("gb","itm") for p in (out/c).rglob("*.parquet")},"extra/missing file")
+    require((files,rows,total)==(r["output"]["files"],r["output"]["rows"],r["output"]["bytes"]),"artifact accounting")
+    return {"files":files,"rows":rows,"bytes":total,"status":"INDEPENDENT_ARTIFACT_READBACK_VERIFIED"}
