@@ -1,0 +1,200 @@
+"""Fetch the exact ONS December 2024 BFE edition once, separately from OSM.
+No lower-resolution fallback, no parallel requests, no bypass of 403/429.
+Original response bytes and normalized polygon bytes are retained together.
+"""
+import argparse
+import json
+import time
+from pathlib import Path
+from urllib.parse import urlparse
+from email.utils import parsedate_to_datetime
+from datetime import datetime, timezone
+
+import requests
+import pyogrio
+import shapely
+from shapely.geometry import mapping, Point
+from shapely.ops import transform
+import pyproj
+
+from national_topology import load_boundaries, CODES, BOUNDARY_ITEM
+from national_node_index import digest, require
+
+PACKAGE="fe6e26c7-b5d0-406c-8c38-bb06a4387a1d"
+CATALOGUE="https://www.data.gov.uk/dataset/"+PACKAGE+"/countries-december-2024-boundaries-uk-bfe"
+RESOURCE="4ae84066-affc-4f64-8baa-63383c523553"
+CKAN="https://ckan.publishing.service.gov.uk/api/3/action/resource_show?id="+RESOURCE
+ITEM="https://www.arcgis.com/sharing/rest/content/items/"+BOUNDARY_ITEM+"?f=json"
+HUB="https://hub.arcgis.com/api/download/v1/items/"+BOUNDARY_ITEM+"/shapefile?layers=0"
+SERVICE="https://services1.arcgis.com/ESMARspQHYMw9BZ9/arcgis/rest/services/Countries_December_2024_Boundaries_UK_BFE/FeatureServer/0"
+MAX_BYTES=500_000_000
+TRANSIENT={408,429,500,502,503,504}
+
+class ProviderDenied(RuntimeError): pass
+class RetrievalFailed(RuntimeError): pass
+
+def official_url(url):
+    p=urlparse(url)
+    host=p.hostname or ""
+    require(p.scheme=="https" and not p.username and not p.password and
+            (host=="arcgis.com" or host.endswith(".arcgis.com") or
+             host=="data.gov.uk" or host.endswith(".data.gov.uk") or
+             host=="publishing.service.gov.uk" or host.endswith(".publishing.service.gov.uk")),
+            "unapproved source URL")
+    return url
+
+def cooldown(value,default):
+    if not value:return default
+    try:seconds=int(value)
+    except ValueError:
+        try:seconds=max(0,(parsedate_to_datetime(value)-datetime.now(timezone.utc)).total_seconds())
+        except (ValueError,TypeError):raise ProviderDenied("unparseable Retry-After")
+    if seconds>120:raise ProviderDenied("provider requests longer cooldown; stop this run")
+    return max(default,seconds)
+
+def fetch(session,url,target,events,params=None,max_bytes=MAX_BYTES,attempts=2):
+    official_url(url)
+    tmp=target.with_suffix(target.suffix+".partial")
+    for attempt in range(attempts):
+        # Serialize provider requests. No aggressive retry or automatic host rotation.
+        time.sleep(3 if attempt==0 else 15)
+        tmp.unlink(missing_ok=True)
+        try:
+            with session.get(url,params=params,stream=True,timeout=(20,180)) as r:
+                entry={"url":r.url,"status":r.status_code,"attempt":attempt+1}
+                events.append(entry)
+                if r.status_code in (401,403):raise ProviderDenied("provider denied access")
+                if r.status_code in TRANSIENT:
+                    delay=cooldown(r.headers.get("Retry-After"),15)
+                    if attempt+1>=attempts:
+                        if r.status_code==429 or r.headers.get("Retry-After"):raise ProviderDenied("provider cooldown remains unresolved")
+                        raise RetrievalFailed("transient response exhausted: "+str(r.status_code))
+                    time.sleep(delay)
+                    continue
+                if r.status_code!=200:raise RetrievalFailed("HTTP "+str(r.status_code))
+                n=0
+                with tmp.open("xb") as f:
+                    for b in r.iter_content(1024*1024):
+                        n+=len(b)
+                        require(n<=max_bytes,"response size ceiling")
+                        f.write(b)
+                require(n>0,"empty response")
+                tmp.rename(target)
+                entry.update({"bytes":n,"sha256":digest(target)})
+                return entry
+        except (requests.Timeout,requests.ConnectionError) as exc:
+            events.append({"url":url,"attempt":attempt+1,"transport_error":type(exc).__name__})
+            if attempt+1>=attempts:raise RetrievalFailed("transport retry budget exhausted") from exc
+        finally:tmp.unlink(missing_ok=True)
+    raise RetrievalFailed("retry budget exhausted")
+
+def from_shapefile(path):
+    # GDAL VSI ZIP reader avoids extracting arbitrary archive paths.
+    frame=pyogrio.read_dataframe("zip://"+str(path.resolve()))
+    require(frame.crs is not None,"missing source CRS")
+    original=str(frame.crs)
+    require(len(frame)==4,"unexpected source feature count")
+    frame=frame.to_crs("EPSG:4326")
+    cols=[c for c in frame.columns if c.upper()=="CTRY24CD"]
+    require(len(cols)==1,"missing edition-specific country code")
+    features=[{"type":"Feature","properties":{"CTRY24CD":str(row[cols[0]])},"geometry":mapping(row.geometry)}
+              for _,row in frame.iterrows()]
+    return features,original
+
+def country_query(session,out,events):
+    features=[]
+    for code in CODES:
+        p=out/(code+".geojson")
+        fetch(session,SERVICE+"/query",p,events,
+              {"where":"CTRY24CD='"+code+"'","outFields":"CTRY24CD","returnGeometry":"true",
+               "outSR":"4326","f":"geojson"})
+        data=json.loads(p.read_text())
+        require(data.get("type")=="FeatureCollection" and len(data["features"])==1 and
+                not data.get("exceededTransferLimit"),"incomplete per-country response")
+        features+=data["features"]
+    return features,"EPSG:4326"
+
+def checks(path):
+    geoms=load_boundaries(path)
+    # Independently located island controls. BFE includes tidal realm; do not
+    # infer land access from polygon membership.
+    controls=[("E92000001",-1.30,50.68,"Isle of Wight"),
+      ("S92000003",-1.15,60.15,"Shetland"),("S92000003",-6.38,58.21,"Lewis"),
+      ("W92000004",-4.31,53.26,"Anglesey"),("N92000002",-6.23,55.29,"Rathlin"),
+      ("S92000003",-2.96,58.98,"Orkney")]
+    for code,x,y,name in controls:
+        require(geoms[code].covers(Point(x,y)),"island control failed "+name)
+    require(not any(g.covers(Point(-4.55,54.15)) for g in geoms.values()),"Isle of Man must remain outside UK")
+    equal_area=pyproj.Transformer.from_crs("EPSG:4326","EPSG:3035",always_xy=True).transform
+    pairs=[]
+    for i,c in enumerate(CODES):
+        for d in CODES[i+1:]:
+            a,b=geoms[c],geoms[d]
+            intersection=a.intersection(b)
+            overlap=transform(equal_area,intersection).area if not intersection.is_empty else 0
+            # Record exact evidence; only a substantial overlapping interior is fatal.
+            require(overlap<10000,"country interior overlap exceeds 1 hectare")
+            shared=a.boundary.intersection(b.boundary)
+            pairs.append({"countries":[c,d],"overlap_m2":overlap,
+                "shared_boundary_type":shared.geom_type,"shared_boundary_empty":shared.is_empty})
+    return {"countries":[{"code":c,"bounds_wgs84":list(g.bounds),
+        "polygon_components":len(g.geoms) if g.geom_type=="MultiPolygon" else 1,
+        "coordinate_count":int(shapely.get_num_coordinates(g)),"valid":g.is_valid}
+        for c,g in sorted(geoms.items())],"island_controls":[x[3] for x in controls],"pairwise":pairs}
+
+def run(out):
+    out.mkdir(exist_ok=False)
+    events=[]
+    receipt={"status":"BLOCKED","catalogue":CATALOGUE,"arcgis_item":BOUNDARY_ITEM,
+             "edition":"December 2024","catalogue_created":"2025-02-16",
+             "resolution":"BFE full resolution extent of realm; generally mean low water; offshore islands included",
+             "license":"OGL-3.0 (ONS digital boundary terms); dataset catalogue licence field unset",
+             "license_url":"https://www.ons.gov.uk/methodology/geography/licences/",
+             "attribution":["Source: Office for National Statistics licensed under the Open Government Licence v.3.0",
+                            "Contains OS data © Crown copyright and database right 2025"],
+             "normalized_crs":"EPSG:4326","events":events}
+    try:
+        with requests.Session() as session:
+            session.headers["User-Agent"]="Ventus GridAtlas engineering boundary verification/1.0"
+            # Catalogue metadata provides the official advertised download URL.
+            # If metadata is unavailable, use the documented ArcGIS Hub download API
+            # for the very same item, not a different or simplified boundary edition.
+            source_url=HUB
+            try:
+                fetch(session,CKAN,out/"catalogue-resource.json",events,max_bytes=2_000_000)
+                meta=json.loads((out/"catalogue-resource.json").read_text())
+                require(meta.get("success") and meta["result"]["id"]==RESOURCE and
+                        meta["result"]["package_id"]==PACKAGE,"wrong catalogue resource")
+                source_url=official_url(meta["result"]["url"])
+            except RetrievalFailed:pass
+            fetch(session,ITEM,out/"arcgis-item.json",events,max_bytes=2_000_000)
+            item=json.loads((out/"arcgis-item.json").read_text())
+            require(item.get("id")==BOUNDARY_ITEM and "December 2024" in item.get("title","") and
+                    "BFE" in item["title"],"wrong ArcGIS item edition")
+            receipt["item_metadata"]={k:item.get(k) for k in ("id","title","created","modified","licenseInfo","accessInformation","url")}
+            source=out/"source-shapefile.zip"
+            try:
+                fetch(session,source_url,source,events)
+                features,source_crs=from_shapefile(source)
+                receipt["retrieval"]="official shapefile ZIP"
+            except RetrievalFailed:
+                # Same item, country-at-a-time only after ordinary gateway failure.
+                # Rate-limit or access denial aborts instead of trying another channel.
+                features,source_crs=country_query(session,out,events)
+                receipt["retrieval"]="same-edition serial country queries"
+            normalized=out/"boundary.geojson"
+            features.sort(key=lambda f:next(v for k,v in f["properties"].items() if k.upper()=="CTRY24CD"))
+            normalized.write_text(json.dumps({"type":"FeatureCollection","features":features},
+                                  separators=(",",":"),sort_keys=True,allow_nan=False)+"\n")
+            receipt["source_crs"]=source_crs
+            receipt["validation"]=checks(normalized)
+            receipt["normalized"]={"bytes":normalized.stat().st_size,"sha256":digest(normalized)}
+            receipt["status"]="BOUNDARY_SOURCE_VERIFIED"
+    except Exception as e:
+        receipt["error"]=str(e);raise
+    finally:
+        (out/"boundary-receipt.json").write_text(json.dumps(receipt,indent=2,sort_keys=True)+"\n")
+        print(json.dumps(receipt,sort_keys=True),flush=True)
+
+if __name__=="__main__":
+    p=argparse.ArgumentParser();p.add_argument("out",type=Path);run(p.parse_args().out)
