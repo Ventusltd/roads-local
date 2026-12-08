@@ -28,7 +28,8 @@ class IndexTests(unittest.TestCase):
             stream_pairs([("x",1,0,1,1,1)],lambda x:None,{"x":lambda x,y:(x,y)})
     def test_ni_crs(self):
         x,y=projector("EPSG:2157")(-59290000,546000000)
-        self.assertTrue(300000000<x<350000000 and 350000000<y<400000000)
+        self.assertAlmostEqual(x/1000, 733813.372, delta=0.01)
+        self.assertAlmostEqual(y/1000, 874386.138, delta=0.01)
         with self.assertRaises(ValueError):
             projector("EPSG:2157")(0,515000000)
         with self.assertRaises(ValueError):
