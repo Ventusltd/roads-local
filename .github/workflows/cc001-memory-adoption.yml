@@ -19,7 +19,7 @@ jobs:
       - run: pip install duckdb==1.3.2 pyproj==3.7.2 numpy==2.2.6 pyarrow==20.0.0 shapely==2.1.2 requests==2.32.5 pyogrio==0.11.1 geopandas==1.1.1
       - name: Inherited and adoption tests
         run: |
-          for pattern in bounded_way_index physical_partition national_node_index national_topology ons_boundary_source memory_adoption; do
+          for pattern in bounded_way_index physical_partition national_node_index national_topology ons_boundary_source memory_adoption indexed_ownership; do
             python -m unittest discover -s columnar -p "test_${pattern}.py" -v || exit 1
           done
           python -m unittest discover -s columnar/memory_lab -p 'test_*.py' -v
@@ -29,9 +29,18 @@ jobs:
           python columnar/memory_adoption_benchmark.py oracle "$RUNNER_TEMP/adoption"
           python columnar/memory_adoption_benchmark.py indexed "$RUNNER_TEMP/adoption"
           python -c 'import json,sys; from pathlib import Path; p=Path(sys.argv[1]); a,b=[json.loads((p/x/"receipt.json").read_text()) for x in ("oracle","indexed")]; assert (a["rows"],a["sha256"])==(b["rows"],b["sha256"])' "$RUNNER_TEMP/adoption"
+      - name: Larger downstream ownership benchmark
+        run: |
+          python columnar/ownership_benchmark.py setup "$RUNNER_TEMP/ownership"
+          python columnar/ownership_benchmark.py oracle "$RUNNER_TEMP/ownership"
+          python columnar/ownership_benchmark.py indexed "$RUNNER_TEMP/ownership"
+          python -c 'import json,sys; from pathlib import Path; p=Path(sys.argv[1]); a,b=[json.loads((p/x/"receipt.json").read_text()) for x in ("oracle","indexed")]; assert (a["rows"],a["owners"],a["sha256"])==(b["rows"],b["owners"],b["sha256"])' "$RUNNER_TEMP/ownership"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: cc001-memory-adoption-receipts
-          path: ${{ runner.temp }}/adoption/*/receipt.json
+          path: |
+            ${{ runner.temp }}/adoption/*/receipt.json
+            ${{ runner.temp }}/ownership/*/receipt.json
+            ${{ runner.temp }}/ownership/indexed/stage/owner-receipt.json
           if-no-files-found: warn

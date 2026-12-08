@@ -233,7 +233,7 @@ def way_index(db,work,geoms):
     require(db.execute("SELECT count(*) FROM way_geo").fetchone()[0]==stats["way_cell_rows"],"way cell count")
     return stats
 
-def relation_closure(db):
+def relation_closure(db,owner_work=None,owner_floor=FLOOR):
     # A relation is seeded by every geographical member. Ancestors then all
     # descendants are closed using recursive UNION DISTINCT (cycle safe).
     db.execute("""CREATE TABLE rel_seed AS
@@ -282,7 +282,11 @@ def relation_closure(db):
        UNION ALL SELECT crs,i,j,'relations',id FROM rel_seed""")
     db.execute("""CREATE TABLE membership AS SELECT m.*,g.id IS NOT NULL AS geometric
        FROM tile_members m LEFT JOIN geometry_seeds g USING(crs,i,j,kind,id)""")
-    db.execute("""CREATE TABLE owned AS SELECT *,row_number() OVER(PARTITION BY kind,id ORDER BY geometric DESC,crs,i,j)=1 AS primary_owner FROM membership""")
+    if owner_work is None:
+        db.execute("""CREATE TABLE owned AS SELECT *,row_number() OVER(PARTITION BY kind,id ORDER BY geometric DESC,crs,i,j)=1 AS primary_owner FROM membership""")
+    else:
+        from indexed_ownership import reduce_owners
+        print(json.dumps({"indexed_ownership":reduce_owners(db,owner_work,floor=owner_floor)}),flush=True)
     counts={}
     for kind in ("nodes","ways","relations"):
         n,owners,geo=db.execute("SELECT count(*),count(*) FILTER(WHERE primary_owner),count(*) FILTER(WHERE geometric) FROM owned WHERE kind=?",[kind]).fetchone()
@@ -381,7 +385,7 @@ def run(archive,boundary,work):
             r["last_verified_stage"]="way_index"
             print(json.dumps(r["way_index"]),flush=True)
             t=time.monotonic()
-            r["topology"]=relation_closure(db)
+            r["topology"]=relation_closure(db,work/"owner-stage")
             db.execute("CHECKPOINT")
             r["stage_seconds"]["closure"]=round(time.monotonic()-t,3)
             r["last_verified_stage"]="relation_closure"
