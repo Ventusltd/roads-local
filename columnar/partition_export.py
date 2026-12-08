@@ -3,6 +3,7 @@ Extra columns are engineering metadata; inherited native fields unchanged.
 All parts of a tile must be admitted together; no standalone partial graph.
 """
 import json
+import hashlib
 import shutil
 from pathlib import Path
 import re
@@ -84,11 +85,16 @@ def write_part(table,out,key,seq,inventory):
        separators=(",",":"),sort_keys=True)+"\n")
     return seq+1
 
-def export_all(db,out):
+def export_all(db,out,*,cell_stage=None):
     expected=db.execute("SELECT count(*) FROM owned").fetchone()[0]
     db.sql("SELECT * FROM exclusions ORDER BY kind,id").write_parquet(str(out/"exclusions.parquet"),compression="zstd")
     require((out/"exclusions.parquet").stat().st_size<HARD,"exclusion ledger too large")
-    r=records(db)
+    if cell_stage is None:
+        reader=records(db).fetch_record_batch(BATCH)
+    else:
+        from bounded_cell_export import records as bounded_records
+        reader=bounded_records(db,cell_stage,floor=FLOOR)
+    semantic=hashlib.sha256()
     count=0;tile_count=0;seq=0;current=None;pending=[];size=0
     inv=out/"partition-inventory.jsonl"
     with inv.open("w") as f:
@@ -99,12 +105,13 @@ def export_all(db,out):
                 seq=write_part(table,out,current,seq,f)
                 count+=table.num_rows
                 pending=[];size=0
-        for key,b in slices(r.fetch_record_batch(BATCH)):
+        for key,b in slices(reader):
+            for row in b.to_pylist(): hash_row(semantic,row)
             if key!=current:
                 flush();current=key;seq=0;tile_count+=1
             if size+b.num_rows>BATCH:flush()
             pending.append(b);size+=b.num_rows
-            if size>=BATCH:flush()
+            if size>=BATCH or cell_stage is not None:flush()
             if tile_count%1000==0:
                 require(shutil.disk_usage(out).free>FLOOR,"export disk headroom")
         flush()
@@ -125,7 +132,50 @@ def export_all(db,out):
       "median_file_bytes":median(sizes),"p95_file_bytes":sizes[ceil(0.95*files)-1],
       "size_distribution":distribution,
       "inventory_sha256":digest(inv),"exclusions_sha256":digest(out/"exclusions.parquet"),
+      "semantic_sha256":semantic.hexdigest(),
       "schema":"complete-original-ways.v1+candidate-ownership","tile_parts_required":True}
+
+def hash_row(h,row):
+    row=dict(row);row["record_json"]=json.loads(row["record_json"])
+    h.update((json.dumps(row,sort_keys=True,separators=(",",":"),ensure_ascii=False,allow_nan=False)+"\n").encode("utf-8"))
+
+def verify_decoded(out,expected):
+    """Full independent decoded stream verification against producer receipt."""
+    h=hashlib.sha256();rows=0;files=0;prev=None;ordinal=0;last_id=0;tile=None;seq=0
+    seen=set()
+    with (out/"partition-inventory.jsonl").open() as inventory:
+        for line in inventory:
+            a=json.loads(line);p=out/a["path"]
+            require(p.resolve().is_relative_to(out.resolve()) and not p.is_symlink() and a["path"] not in seen,"unsafe physical locator")
+            seen.add(a["path"])
+            require(p.stat().st_size==a["bytes"]<HARD and digest(p)==a["sha256"],"decoded artifact bytes")
+            c=CRS.index(a["crs"]);cell=(c,a["i"],a["j"])
+            if cell!=tile:
+                require(tile is None or cell>tile,"unordered cell")
+                tile=cell;seq=0
+            require(a["part"]==seq and a["tile_id"]==tile_id(*cell),"part sequence or logical tile")
+            seq+=1;pf=pq.ParquetFile(p)
+            n=owners=0;counts={k:0 for k in ("nodes","ways","relations")}
+            for batch in pf.iter_batches(batch_size=BATCH):
+                for row in batch.to_pylist():
+                    require((row["crs"],row["tile_i"],row["tile_j"])==cell,"physical row cell")
+                    k=row["record_type"];key=(*cell,k);ident=int(row["osm_id"])
+                    require(k in counts and ident>0 and str(ident)==row["osm_id"],"typed record identity")
+                    if key!=prev:
+                        require(prev is None or key>prev,"record order")
+                        prev=key;ordinal=0;last_id=0
+                    require(row["source_ordinal"]==ordinal and ident>last_id,"record ordinal or duplicate")
+                    payload=json.loads(row["record_json"])
+                    require(payload["id"]==row["osm_id"],"payload identity")
+                    require(type(row["geometric"]) is bool and type(row["primary_owner"]) is bool,"ownership flag type")
+                    hash_row(h,row);last_id=ident;ordinal+=1;n+=1;counts[k]+=1;owners+=row["primary_owner"]
+            require(n==a["rows"] and counts==a["counts"] and owners==a["primary_owners"],"decoded shard accounting")
+            require(all(pf.metadata.row_group(i).column(j).compression=="ZSTD"
+              for i in range(pf.metadata.num_row_groups) for j in range(pf.metadata.num_columns)),"decoded compression")
+            rows+=n;files+=1
+    require(seen=={p.relative_to(out).as_posix() for c in ("gb","itm") for p in (out/c).rglob("*.parquet")},"decoded inventory mismatch")
+    require((rows,files,h.hexdigest())==(expected["rows"],expected["files"],expected["semantic_sha256"]),"decoded semantic receipt mismatch")
+    return {"rows":rows,"files":files,"semantic_sha256":h.hexdigest()}
 
 def verify_artifact(out):
     r=json.loads((out/"receipt-p2.json").read_text())
@@ -146,4 +196,5 @@ def verify_artifact(out):
             files+=1;rows+=a["rows"];total+=a["bytes"]
     require(seen=={p.relative_to(out).as_posix() for c in ("gb","itm") for p in (out/c).rglob("*.parquet")},"extra/missing file")
     require((files,rows,total)==(r["output"]["files"],r["output"]["rows"],r["output"]["bytes"]),"artifact accounting")
-    return {"files":files,"rows":rows,"bytes":total,"status":"INDEPENDENT_ARTIFACT_READBACK_VERIFIED"}
+    decoded=verify_decoded(out,r["output"])
+    return {"files":files,"rows":rows,"bytes":total,"semantic_sha256":decoded["semantic_sha256"],"status":"INDEPENDENT_ARTIFACT_READBACK_VERIFIED"}

@@ -282,6 +282,9 @@ def relation_closure(db,owner_work=None,owner_floor=FLOOR):
        UNION ALL SELECT crs,i,j,'relations',id FROM rel_seed""")
     db.execute("""CREATE TABLE membership AS SELECT m.*,g.id IS NOT NULL AS geometric
        FROM tile_members m LEFT JOIN geometry_seeds g USING(crs,i,j,kind,id)""")
+    return finish_ownership(db,owner_work,owner_floor)
+
+def finish_ownership(db,owner_work=None,owner_floor=FLOOR):
     if owner_work is None:
         db.execute("""CREATE TABLE owned AS SELECT *,row_number() OVER(PARTITION BY kind,id ORDER BY geometric DESC,crs,i,j)=1 AS primary_owner FROM membership""")
     else:
@@ -404,7 +407,10 @@ def run(archive,boundary,work,*,stage,producer_commit,checkpoint=None,trusted_sh
             r["last_verified_stage"]="way_index"
             print(json.dumps(r["way_index"]),flush=True)
             t=time.monotonic()
-            r["topology"]=relation_closure(db,work/"owner-stage")
+            from bounded_cell_stage import build_membership
+            cell_stage=work/"cell-stage.sqlite"
+            r["membership_stage"]=build_membership(db,cell_stage,COUNTS,QUARANTINED,floor=FLOOR)
+            r["topology"]=finish_ownership(db,work/"owner-stage")
             db.execute("CHECKPOINT")
             r["stage_seconds"]["closure"]=round(time.monotonic()-t,3)
             r["last_verified_stage"]="relation_closure"
@@ -412,7 +418,7 @@ def run(archive,boundary,work,*,stage,producer_commit,checkpoint=None,trusted_sh
             t=time.monotonic()
             r["quarantine_impact"]=quarantine_impact(db,archive,out)
             from partition_export import export_all
-            r["output"]=export_all(db,out)
+            r["output"]=export_all(db,out,cell_stage=cell_stage)
             r["stage_seconds"]["export"]=round(time.monotonic()-t,3)
             r["last_verified_stage"]="tile_export"
         require(digest(source)==DB_SHA,"canonical changed")

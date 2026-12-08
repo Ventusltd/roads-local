@@ -50,3 +50,43 @@ class ActualPath(unittest.TestCase):
                 self.assertEqual(receipt["owners"],7)
                 self.assertEqual(receipt["rows"],14)
             finally: db.close()
+
+    def test_bounded_cell_and_export_match_original_oracle(self):
+        import json
+        from bounded_cell_stage import build_membership
+        from national_topology import finish_ownership,QUARANTINED
+        from partition_export import export_all,verify_decoded
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);a=root/"oracle";b=root/"candidate";a.mkdir();b.mkdir()
+            oracle=TopologyTest().fixture(a);candidate=TopologyTest().fixture(b)
+            counts={"nodes":3,"ways":2,"relations":2,"way_nodes":4,"relation_members":4}
+            try:
+                with patch("national_topology.COUNTS",counts):
+                    relation_closure(oracle)
+                    stats=build_membership(candidate,b/"cells.sqlite",counts,QUARANTINED,floor=0,block=2)
+                    finish_ownership(candidate,b/"owner",owner_floor=0)
+                self.assertEqual(stats["memberships"],14)
+                for name in ("membership","owned","exclusions"):
+                    self.assertEqual(oracle.execute(f"SELECT * FROM {name} ORDER BY ALL").fetchall(),
+                                     candidate.execute(f"SELECT * FROM {name} ORDER BY ALL").fetchall())
+                oa=a/"out";ob=b/"out";oa.mkdir();ob.mkdir()
+                with patch("partition_export.FLOOR",0):
+                    expected=export_all(oracle,oa)
+                    actual=export_all(candidate,ob,cell_stage=b/"cells.sqlite")
+                self.assertEqual(actual["semantic_sha256"],expected["semantic_sha256"])
+                self.assertEqual(verify_decoded(ob,actual)["rows"],14)
+                bad=dict(actual,semantic_sha256="0"*64)
+                with self.assertRaisesRegex(ValueError,"semantic"):
+                    verify_decoded(ob,bad)
+            finally: oracle.close();candidate.close()
+
+    def test_bounded_cell_rejects_noncanonical_seed(self):
+        from bounded_cell_stage import build_membership
+        from national_topology import QUARANTINED
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);db=TopologyTest().fixture(root,quarantine=True)
+            try:
+                counts={"nodes":3,"ways":2,"relations":2,"way_nodes":4,"relation_members":4}
+                with self.assertRaisesRegex(ValueError,"canonical identity"):
+                    build_membership(db,root/"cells.sqlite",counts,QUARANTINED,floor=0,block=2)
+            finally: db.close()
