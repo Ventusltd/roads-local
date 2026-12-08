@@ -1,7 +1,7 @@
 name: A02 national road source acquisition
 on:
   push:
-    branches: [engineering/cc001-a02-national-coverage, engineering/cc001-national-artifact-recovery]
+    branches: [engineering/cc001-a02-national-coverage, engineering/cc001-national-artifact-recovery, engineering/cc001-a02-topology-01]
     paths:
       - 'acquisition/national/**'
       - '.github/workflows/a02-national-source.yml'
@@ -36,7 +36,7 @@ jobs:
         run: PYTHONPATH=acquisition/national python -m unittest discover -s acquisition/national -p 'test_*.py' -v
   acquire:
     needs: test
-    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[acquire-national]')
+    if: github.ref != 'refs/heads/engineering/cc001-a02-topology-01' && (github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[acquire-national]'))
     concurrency:
       group: cc001-a02-national-source
       cancel-in-progress: false
@@ -85,7 +85,7 @@ jobs:
 
   recover-national:
     needs: test
-    if: github.ref == 'refs/heads/engineering/cc001-national-artifact-recovery' && contains(github.event.head_commit.message, '[recover-national]')
+    if: (github.ref == 'refs/heads/engineering/cc001-national-artifact-recovery' || github.ref == 'refs/heads/engineering/cc001-a02-topology-01') && contains(github.event.head_commit.message, '[recover-national]')
     concurrency:
       group: cc001-a02-national-source
       cancel-in-progress: false
