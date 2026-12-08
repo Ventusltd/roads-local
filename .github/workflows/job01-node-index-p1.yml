@@ -37,23 +37,23 @@ jobs:
         with:
           python-version: '3.12'
       - run: pip install duckdb==1.3.2 pyproj==3.7.2 numpy==2.2.6 pyarrow==20.0.0
-      - name: Exclusive national run and pinned draft assets
+      - name: Exclusive national run and pinned retained artifacts
         shell: bash
         run: |
           set -euo pipefail
           for status in queued in_progress; do
             gh api "repos/$GITHUB_REPOSITORY/actions/runs?status=$status&per_page=100" | jq -e --argjson own "$GITHUB_RUN_ID" '[.workflow_runs[] | select(.id != $own) | select(.name|test("national.*(index|partition|canonical execution|archive staging)|geograph";"i"))] | length == 0'
           done
-          gh api "repos/$GITHUB_REPOSITORY/releases/473121114" > release.json
-          jq -e '.draft == true and (.assets|any(.id==848229536 and .size==1306800274 and .digest=="sha256:afbac6639785d555f9ebdf2ce20c2ae6907e0cc57acd9cac82d26807ed3d0455")) and (.assets|any(.id==848229531 and .size==981604 and .digest=="sha256:49bedaba0c13b0501e701595ae7660bd265cda64013c3c51a808c9130d477284"))' release.json
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/47957997753/artifacts" > source-artifacts.json
+          jq -e '(.artifacts|any(.id==16123172050 and .expired==false and .size_in_bytes==1306800274 and .digest=="sha256:afbac6639785d555f9ebdf2ce20c2ae6907e0cc57acd9cac82d26807ed3d0455")) and (.artifacts|any(.id==16123203520 and .expired==false and .size_in_bytes==981604 and .digest=="sha256:49bedaba0c13b0501e701595ae7660bd265cda64013c3c51a808c9130d477284"))' source-artifacts.json
           test "$(df -PB1 . | awk 'NR==2{print $4}')" -ge 10737418240
       - name: Retrieve the exact archived inputs once
         shell: bash
         run: |
           set -euo pipefail
           mkdir archive
-          gh api -H 'Accept: application/octet-stream' "repos/$GITHUB_REPOSITORY/releases/assets/848229531" > archive/national-evidence.zip
-          gh api -H 'Accept: application/octet-stream' "repos/$GITHUB_REPOSITORY/releases/assets/848229536" > archive/national-canonical.zip
+          gh api -H 'Accept: application/octet-stream' "repos/$GITHUB_REPOSITORY/actions/artifacts/16123203520/zip" > archive/national-evidence.zip
+          gh api -H 'Accept: application/octet-stream' "repos/$GITHUB_REPOSITORY/actions/artifacts/16123172050/zip" > archive/national-canonical.zip
       - name: Read-only full national node index and full projected readback
         run: /usr/bin/time -v python columnar/national_node_index.py archive node-work
       - name: Preserve verified node index
@@ -70,7 +70,7 @@ jobs:
         with:
           name: cc001-national-node-index-p1-failure
           path: |
-            release.json
+            source-artifacts.json
             node-work/result/receipt.json
           if-no-files-found: warn
           retention-days: 30
