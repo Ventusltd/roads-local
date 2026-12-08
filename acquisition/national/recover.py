@@ -90,11 +90,14 @@ def recover(raw, prior, out):
             export_ids(out / "found-opl.txt",found)
             report["reconciliation"] = ledger(wanted,found,out/"reference-ledger.parquet")
             # Do not hide missing source members by deleting the affected restrictions.
-            require(report["recovery_extract_exit"] == 0 and report["reconciliation"]["absent_from_original"] == 0, "Unresolved original dependencies; national output remains blocked")
-            run(["osmium","merge",str(derivative),str(extra),"-o",str(candidate)],out,"merge")
+            if report["recovery_extract_exit"] == 0 and report["reconciliation"]["absent_from_original"] == 0:
+                run(["osmium","merge",str(derivative),str(extra),"-o",str(candidate)],out,"merge")
+            else:
+                from quarantine import quarantine
+                quarantine(original, derivative, out, candidate, report, run, require, checksums)
         run(["osmium","check-refs","-r","-i",str(candidate)],out,"strict-after")
         report["candidate"] = checksums(candidate)
-        report["status"] = "REFERENCE_REPAIR_VERIFIED"
+        report["status"] = ("REFERENCE_VERIFIED_WITH_QUARANTINE" if "quarantine" in report else "REFERENCE_REPAIR_VERIFIED")
         # A03 national geographic partition/coverage gate still required.
     except Exception as exc:
         report["error"] = str(exc)
