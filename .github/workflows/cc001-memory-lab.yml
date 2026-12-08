@@ -1,0 +1,38 @@
+name: CC001 synthetic memory lab
+on:
+  push:
+    branches: [engineering/cc001-memory-lab-01]
+    paths: ['columnar/memory_lab/**', '.github/workflows/cc001-memory-lab.yml']
+permissions:
+  contents: read
+jobs:
+  synthetic:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      PROJ_NETWORK: 'OFF'
+      PYTHONPATH: columnar:columnar/memory_lab
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install duckdb==1.3.2 pyproj==3.7.2 numpy==2.2.6 pyarrow==20.0.0 shapely==2.1.2 requests==2.32.5 pyogrio==0.11.1 geopandas==1.1.1
+      - name: Retain inherited 38 fixtures
+        run: |
+          for pattern in bounded_way_index physical_partition national_node_index national_topology ons_boundary_source; do
+            python -m unittest discover -s columnar -p "test_${pattern}.py" -v || exit 1
+          done
+      - name: New support fixtures
+        run: python -m unittest discover -s columnar/memory_lab -p 'test_*.py' -v
+      - name: Comparative synthetic benchmark
+        run: python columnar/memory_lab/benchmark.py "$RUNNER_TEMP/memory-lab"
+      - name: Preserve all receipts including failed experiments
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cc001-memory-lab-receipts
+          path: |
+            ${{ runner.temp }}/memory-lab/*/receipt.json
+            ${{ runner.temp }}/memory-lab/comparison.json
+          if-no-files-found: warn
