@@ -110,3 +110,41 @@ class ActualPath(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError,"identity mismatch"):
                     prepare_way_stage(db,root/"bad.sqlite",counts,floor=0,block=2)
             finally:db.close()
+
+    def test_diamond_repeated_references_and_large_ids(self):
+        import duckdb
+        from bounded_cell_stage import build_membership
+        from national_topology import finish_ownership,QUARANTINED
+        from partition_export import export_all,verify_decoded
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);a=root/"oracle";b=root/"candidate";a.mkdir();b.mkdir()
+            def setup(path):
+                db=TopologyTest().fixture(path);db.close()
+                with duckdb.connect(str(path/"src.duckdb")) as s:
+                    s.execute("""INSERT INTO nodes VALUES (9007199254740993,3,515000000,'{}');
+                      INSERT INTO way_nodes VALUES (11,2,1),(11,3,9007199254740993);
+                      INSERT INTO relations VALUES (23,'{}'),(24,'{}');
+                      INSERT INTO relation_members VALUES
+                        (21,2,'relation',23,'"left"'),(22,2,'relation',23,'"right"'),
+                        (24,0,'relation',21,'"parent"'),(24,1,'relation',22,'"parent"'),
+                        (23,0,'node',9007199254740993,'"via"'),(23,1,'relation',21,'""');""")
+                db=duckdb.connect(str(path/"scratch.duckdb"))
+                db.execute("ATTACH '"+str(path/"src.duckdb")+"' AS src (READ_ONLY)")
+                return db
+            oracle=setup(a);candidate=setup(b)
+            counts={"nodes":4,"ways":2,"relations":4,"way_nodes":6,"relation_members":10}
+            try:
+                with patch("national_topology.COUNTS",counts):
+                    relation_closure(oracle)
+                    build_membership(candidate,b/"cells.sqlite",counts,QUARANTINED,floor=0,block=2)
+                    finish_ownership(candidate,b/"owner",owner_floor=0)
+                self.assertEqual(oracle.execute("SELECT * FROM owned ORDER BY ALL").fetchall(),
+                                 candidate.execute("SELECT * FROM owned ORDER BY ALL").fetchall())
+                oa=a/"out";ob=b/"out";oa.mkdir();ob.mkdir()
+                with patch("partition_export.FLOOR",0),patch("partition_export.PREFERRED",100):
+                    expected=export_all(oracle,oa)
+                    actual=export_all(candidate,ob,cell_stage=b/"cells.sqlite")
+                self.assertEqual(actual["semantic_sha256"],expected["semantic_sha256"])
+                self.assertEqual(verify_decoded(ob,actual)["rows"],20)
+                self.assertGreater(actual["files"],2)
+            finally: oracle.close();candidate.close()

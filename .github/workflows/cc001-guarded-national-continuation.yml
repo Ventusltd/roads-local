@@ -1,0 +1,178 @@
+name: CC001 guarded national continuation
+on:
+  workflow_dispatch:
+    inputs:
+      expected_commit:
+        description: Exact fixture-verified continuation commit
+        required: true
+        type: string
+      authority_comment_id:
+        description: Course of Time dispatch authority comment on Neural issue 135
+        required: true
+        type: string
+      confirmation:
+        description: COURSE-OF-TIME-AUTHORISED-NATIONAL-DISPATCH
+        required: true
+        type: string
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: cc001-national-node-index
+  cancel-in-progress: false
+env:
+  GH_TOKEN: ${{ github.token }}
+  PYTHONPATH: columnar:columnar/memory_lab
+  PROJ_NETWORK: 'OFF'
+jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Require recorded authority and exact isolated ref
+        env:
+          EXPECTED: ${{ inputs.expected_commit }}
+          AUTHORITY: ${{ inputs.authority_comment_id }}
+          CONFIRMATION: ${{ inputs.confirmation }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF" == refs/heads/engineering/cc001-job01-national-continuation-01 ]]
+          [[ "$EXPECTED" =~ ^[0-9a-f]{40}$ && "$EXPECTED" == "$GITHUB_SHA" ]]
+          [[ "$AUTHORITY" =~ ^[0-9]+$ ]]
+          [[ "$CONFIRMATION" == COURSE-OF-TIME-AUTHORISED-NATIONAL-DISPATCH ]]
+          gh api "repos/Ventusltd/neural-link-between-agents/issues/comments/$AUTHORITY" |
+            jq -e --arg commit "$EXPECTED" --arg token "$CONFIRMATION"             '.user.login=="Ventusltd" and (.issue_url|endswith("/issues/135")) and (.body|contains($commit) and contains($token))'
+          # Fail closed unless the exact head has a successful fixture gate.
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs?head_sha=$EXPECTED&event=push&per_page=100" |
+            jq -e '[.workflow_runs[] | select(.name=="CC001 national continuation fixture gate" and .conclusion=="success")] | length >= 1'
+          bash .github/scripts/cc001-national-inputs.sh preflight
+  classify:
+    needs: preflight
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    outputs:
+      manifest_sha: ${{ steps.seal.outputs.manifest_sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install duckdb==1.3.2 pyproj==3.7.2 numpy==2.2.6 pyarrow==20.0.0 shapely==2.1.2 requests==2.32.5 pyogrio==0.11.1 geopandas==1.1.1
+      - run: bash .github/scripts/cc001-national-inputs.sh classify
+      - name: Produce and seal complete assignment
+        id: seal
+        run: |
+          set -euo pipefail
+          /usr/bin/time -v python columnar/national_topology.py archive boundary-source/boundary.geojson node-work --stage classify --producer-commit "$GITHUB_SHA"
+          key=$(jq -er 'select(.status=="ASSIGNMENT_SEALED_AWAITING_INDEPENDENT_READBACK") | .assignment.manifest_sha256' node-work/result/receipt-p2.json)
+          [[ "$key" =~ ^[0-9a-f]{64}$ ]]
+          echo "$key  node-work/assigned/checkpoint.json" | sha256sum -c -
+          echo "manifest_sha=$key" >> "$GITHUB_OUTPUT"
+      - name: Durably preserve sealed assignment before downstream work
+        uses: actions/upload-artifact@v4
+        with:
+          name: cc001-assigned-checkpoint
+          path: node-work/assigned/
+          compression-level: 0
+          retention-days: 90
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cc001-classification-receipt
+          path: node-work/result/receipt-p2.json
+          if-no-files-found: warn
+          retention-days: 90
+  downstream:
+    needs: classify
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    outputs:
+      receipt_sha: ${{ steps.topology.outputs.receipt_sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install duckdb==1.3.2 pyproj==3.7.2 numpy==2.2.6 pyarrow==20.0.0 shapely==2.1.2 requests==2.32.5 pyogrio==0.11.1 geopandas==1.1.1
+      - run: bash .github/scripts/cc001-national-inputs.sh resume
+      - uses: actions/download-artifact@v4
+        with:
+          name: cc001-assigned-checkpoint
+          path: recovered-assignment
+      - name: Independently recover checkpoint, then bounded topology
+        id: topology
+        env:
+          TRUSTED_SHA: ${{ needs.classify.outputs.manifest_sha }}
+        run: |
+          set -euo pipefail
+          [[ "$TRUSTED_SHA" =~ ^[0-9a-f]{64}$ ]]
+          echo "$TRUSTED_SHA  recovered-assignment/checkpoint.json" | sha256sum -c -
+          /usr/bin/time -v python columnar/national_topology.py archive boundary-source/boundary.geojson node-work --stage resume --producer-commit "$GITHUB_SHA" --checkpoint recovered-assignment --trusted-sha "$TRUSTED_SHA"
+          jq -e '.status=="NATIONAL_TOPOLOGY_PARTITIONS_CANDIDATE_VERIFIED" and .runtime_ready==false and .navigation_allowed==false' node-work/result/receipt-p2.json
+          echo "receipt_sha=$(sha256sum node-work/result/receipt-p2.json | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cc001-national-topology-candidate
+          path: node-work/result/
+          compression-level: 0
+          retention-days: 90
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: cc001-national-downstream-failure
+          path: |
+            node-work/result/receipt-p2.json
+            node-work/result/independent-owner-audit.json
+            node-work/owner-stage/owner-receipt.json
+          retention-days: 30
+          if-no-files-found: warn
+  independent-readback:
+    needs: downstream
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install duckdb==1.3.2 pyproj==3.7.2 numpy==2.2.6 pyarrow==20.0.0 shapely==2.1.2
+      - uses: actions/download-artifact@v4
+        with:
+          name: cc001-national-topology-candidate
+          path: readback
+      - name: Independent strict receipt and full decoded geographical readback
+        env:
+          RECEIPT_SHA: ${{ needs.downstream.outputs.receipt_sha }}
+        run: |
+          set -euo pipefail
+          [[ "$RECEIPT_SHA" =~ ^[0-9a-f]{64}$ ]]
+          echo "$RECEIPT_SHA  readback/receipt-p2.json" | sha256sum -c -
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          from national_node_index import digest,require
+          from partition_export import verify_artifact
+          p=Path("readback")
+          r=json.loads((p/"receipt-p2.json").read_text())
+          require(digest(p/"independent-owner-audit.json")==r["ownership_audit_sha256"],"ownership audit identity")
+          result=verify_artifact(p,require_semantic=True)
+          Path("independent-readback.json").write_text(json.dumps(result,sort_keys=True)+"\n")
+          print(json.dumps(result))
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cc001-national-independent-readback
+          path: independent-readback.json
+          if-no-files-found: error
+          retention-days: 90
