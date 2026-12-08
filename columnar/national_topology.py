@@ -139,20 +139,25 @@ def configure(db,work):
     db.execute("SET temp_directory=?",[str(work/"spill")])
     db.execute("SET max_temp_directory_size='30GB'")
 
-def init_db(db,canonical,assigned):
+def init_db(db,canonical,assigned,way_stage=None):
     db.execute("ATTACH '"+str(canonical).replace("'","''")+"' AS src (READ_ONLY)")
     db.read_parquet(str(assigned/"nodes-*.parquet")).create_view("assigned")
-    # source ID and coordinates independently reconcile; original tags stay in canonical DB.
-    require(db.execute("SELECT count(*) FROM assigned").fetchone()[0]==COUNTS["nodes"],"assigned count")
-    for sql in [
-      "SELECT count(*) FROM (SELECT id FROM assigned GROUP BY id HAVING count(*)!=1)",
-      "SELECT count(*) FROM src.nodes n ANTI JOIN assigned a ON n.id=a.id AND n.lon_e7=a.lon_e7 AND n.lat_e7=a.lat_e7",
-      "SELECT count(*) FROM assigned a ANTI JOIN src.nodes n ON n.id=a.id AND n.lon_e7=a.lon_e7 AND n.lat_e7=a.lat_e7"]:
-        require(db.execute(sql).fetchone()[0]==0,"node identity mismatch")
-    db.execute("""CREATE TABLE way_masks AS SELECT w.way_id,bit_or(a.crs_mask) AS mask,
-      count(*) AS refs FROM src.way_nodes w JOIN assigned a ON w.node_id=a.id GROUP BY w.way_id""")
-    require(db.execute("SELECT count(*),sum(refs) FROM way_masks").fetchone()==(COUNTS["ways"],COUNTS["way_nodes"]),"way accounting")
-    require(db.execute("SELECT count(*) FROM src.ways w ANTI JOIN way_masks m ON w.id=m.way_id").fetchone()[0]==0,"missing ways")
+    if way_stage is not None:
+        from national_way_stage import prepare_way_stage
+        stats=prepare_way_stage(db,way_stage,COUNTS,floor=FLOOR)
+    else:
+        stats=None
+        # source ID and coordinates independently reconcile; original tags stay in canonical DB.
+        require(db.execute("SELECT count(*) FROM assigned").fetchone()[0]==COUNTS["nodes"],"assigned count")
+        for sql in [
+          "SELECT count(*) FROM (SELECT id FROM assigned GROUP BY id HAVING count(*)!=1)",
+          "SELECT count(*) FROM src.nodes n ANTI JOIN assigned a ON n.id=a.id AND n.lon_e7=a.lon_e7 AND n.lat_e7=a.lat_e7",
+          "SELECT count(*) FROM assigned a ANTI JOIN src.nodes n ON n.id=a.id AND n.lon_e7=a.lon_e7 AND n.lat_e7=a.lat_e7"]:
+            require(db.execute(sql).fetchone()[0]==0,"node identity mismatch")
+        db.execute("""CREATE TABLE way_masks AS SELECT w.way_id,bit_or(a.crs_mask) AS mask,
+          count(*) AS refs FROM src.way_nodes w JOIN assigned a ON w.node_id=a.id GROUP BY w.way_id""")
+        require(db.execute("SELECT count(*),sum(refs) FROM way_masks").fetchone()==(COUNTS["ways"],COUNTS["way_nodes"]),"way accounting")
+        require(db.execute("SELECT count(*) FROM src.ways w ANTI JOIN way_masks m ON w.id=m.way_id").fetchone()[0]==0,"missing ways")
     db.execute("""CREATE TABLE node_geo AS
       SELECT 0::UTINYINT AS crs,gb_i::INTEGER AS i,gb_j::INTEGER AS j,id, true AS owner FROM assigned WHERE (crs_mask&1)!=0
       UNION ALL SELECT 1::UTINYINT,itm_i,itm_j,id,(crs_mask&1)=0 FROM assigned WHERE (crs_mask&2)!=0""")
@@ -164,6 +169,7 @@ def init_db(db,canonical,assigned):
           AND (dx=0 OR {p}_x_mm%{PITCH_MM}=0)
           AND (dy=0 OR {p}_y_mm%{PITCH_MM}=0)""")
     print("node geographical incidence ready",flush=True)
+    return stats
 
 def stream_way_cells(rows,emit,geoms):
     """Original ordered segments, complete ways. Outside-only segments get
@@ -217,14 +223,15 @@ def stream_way_cells(rows,emit,geoms):
         if stats["ways"]%1000000==0:print("ways",stats["ways"],"refs",stats["references"],flush=True)
     return stats
 
-def way_index(db,work,geoms):
+def way_index(db,work,geoms,prepared=None):
     raw=work/"way_geo.csv"
     with raw.open("w",newline="") as f:
         emit=csv.writer(f).writerow
-        from indexed_way_reader import indexed_rows
+        from indexed_way_reader import indexed_rows,prepared_rows
         staging={}
-        stats=stream_way_cells(indexed_rows(db,work/"way-lookup.sqlite",
-            COUNTS["ways"],COUNTS["way_nodes"],staging,floor=FLOOR),emit,geoms)
+        rows=(indexed_rows(db,work/"way-lookup.sqlite",COUNTS["ways"],COUNTS["way_nodes"],staging,floor=FLOOR)
+              if prepared is None else prepared_rows(prepared,COUNTS["ways"],COUNTS["way_nodes"],staging,floor=FLOOR))
+        stats=stream_way_cells(rows,emit,geoms)
         stats["indexed_processing"]=staging
     require((stats["ways"],stats["references"])==(COUNTS["ways"],COUNTS["way_nodes"]),"way/ref count")
     db.execute("""CREATE TABLE way_geo AS SELECT * FROM read_csv(?,header=false,
@@ -282,11 +289,19 @@ def relation_closure(db,owner_work=None,owner_floor=FLOOR):
        UNION ALL SELECT crs,i,j,'relations',id FROM rel_seed""")
     db.execute("""CREATE TABLE membership AS SELECT m.*,g.id IS NOT NULL AS geometric
        FROM tile_members m LEFT JOIN geometry_seeds g USING(crs,i,j,kind,id)""")
+    return finish_ownership(db,owner_work,owner_floor)
+
+def finish_ownership(db,owner_work=None,owner_floor=FLOOR):
     if owner_work is None:
         db.execute("""CREATE TABLE owned AS SELECT *,row_number() OVER(PARTITION BY kind,id ORDER BY geometric DESC,crs,i,j)=1 AS primary_owner FROM membership""")
     else:
         from indexed_ownership import reduce_owners
-        print(json.dumps({"indexed_ownership":reduce_owners(db,owner_work,floor=owner_floor)}),flush=True)
+        reduced=reduce_owners(db,owner_work,floor=owner_floor)
+        from bounded_owner_audit import audit_owned
+        audit=audit_owned(db,owner_work/"independent-audit.sqlite",floor=owner_floor)
+        require((audit["rows"],audit["owners"])==(reduced["rows"],reduced["owners"]),"ownership audit accounting")
+        (owner_work/"independent-audit.json").write_text(json.dumps(audit,sort_keys=True)+"\n")
+        print(json.dumps({"indexed_ownership":reduced,"independent_ownership_audit":audit}),flush=True)
     counts={}
     for kind in ("nodes","ways","relations"):
         n,owners,geo=db.execute("SELECT count(*),count(*) FILTER(WHERE primary_owner),count(*) FILTER(WHERE geometric) FROM owned WHERE kind=?",[kind]).fetchone()
@@ -337,7 +352,12 @@ def quarantine_impact(db,archive,out):
         "known_cells_sha256":digest(out/"quarantine-known-cells.parquet"),
         "missing_original_geometry":True,"all_other_cells_not_certified_complete":True}
 
-def run(archive,boundary,work):
+def run(archive,boundary,work,*,stage,producer_commit,checkpoint=None,trusted_sha=None):
+    from national_assignment_stage import contract_for, classify_and_seal, recover
+    require(stage in ("classify","resume"),"explicit stage required")
+    require((stage=="classify" and checkpoint is None and trusted_sha is None)
+        or (stage=="resume" and checkpoint is not None and trusted_sha is not None),
+        "resume requires external checkpoint and trusted SHA")
     work.mkdir(exist_ok=False);out=work/"result";out.mkdir()
     start=time.monotonic()
     stop=threading.Event()
@@ -362,38 +382,61 @@ def run(archive,boundary,work):
         boundary_receipt=boundary.with_name("boundary-receipt.json")
         b=json.loads(boundary_receipt.read_text())
         require(b["status"]=="BOUNDARY_SOURCE_VERIFIED" and b["normalized"]=={"bytes":boundary.stat().st_size,"sha256":digest(boundary)},"boundary artifact identity")
+        require(digest(boundary)=="c12009ef177bf62f340bb8710ca3efb70a6181c4a53af8907ac210ec0d2a7060","independent boundary pin")
         shutil.copyfile(boundary_receipt,out/"boundary-receipt.json")
         t=time.monotonic()
-        source=prepare(archive,work,out)
+        if stage=="resume":
+            source=prepare(archive,work,out)
         receipt=restore_index(archive/"part1.zip",work/"part1")
         r["stage_seconds"]["restore_inputs"]=round(time.monotonic()-t,3)
         t=time.monotonic()
-        assigned=work/"assigned"
-        r["assignment"]=assign_all(work/"part1",receipt,geoms,assigned)
-        r["stage_seconds"]["assignment"]=round(time.monotonic()-t,3)
-        r["last_verified_stage"]="polygon_assignment"
+        contract=contract_for(producer_commit,DB_SHA,NODE_ZIP[1],digest(boundary),receipt["verified_nodes"])
+        if stage=="classify":
+            assigned=work/"assigned"
+            r["assignment"]=classify_and_seal(work/"part1",receipt,geoms,assigned,contract)
+            r["stage_seconds"]["assignment"]=round(time.monotonic()-t,3)
+            r["last_verified_stage"]="polygon_assignment_sealed"
+            r["status"]="ASSIGNMENT_SEALED_AWAITING_INDEPENDENT_READBACK"
+            return r
+        assigned=checkpoint
+        r["assignment"]=recover(work/"part1",receipt,geoms,assigned,contract,trusted_sha)
+        r["stage_seconds"]["assignment_readback"]=round(time.monotonic()-t,3)
+        r["last_verified_stage"]="polygon_assignment_readback_verified"
         print(json.dumps(r["assignment"]),flush=True)
         with duckdb.connect(str(work/"topology.duckdb")) as db:
             configure(db,work)
             t=time.monotonic()
-            init_db(db,source,assigned)
+            way_stage=work/"way-lookup.sqlite"
+            r["way_mask_stage"]=init_db(db,source,assigned,way_stage=way_stage)
             r["stage_seconds"]["init_db"]=round(time.monotonic()-t,3)
             t=time.monotonic()
-            r["way_index"]=way_index(db,work,geoms)
+            r["way_index"]=way_index(db,work,geoms,prepared=way_stage)
             db.execute("CHECKPOINT")
+            # Sealed assignment persists externally; this lookup is transient.
+            way_stage.unlink()
             r["stage_seconds"]["way_index"]=round(time.monotonic()-t,3)
             r["last_verified_stage"]="way_index"
             print(json.dumps(r["way_index"]),flush=True)
             t=time.monotonic()
-            r["topology"]=relation_closure(db,work/"owner-stage")
+            from bounded_cell_stage import build_membership
+            cell_stage=work/"cell-stage.sqlite"
+            r["membership_stage"]=build_membership(db,cell_stage,COUNTS,QUARANTINED,floor=FLOOR)
+            r["topology"]=finish_ownership(db,work/"owner-stage")
+            audit=work/"owner-stage"/"independent-audit.json"
+            shutil.copyfile(audit,out/"independent-owner-audit.json")
+            r["ownership_audit_sha256"]=digest(audit)
+            owner_receipt=work/"owner-stage"/"owner-receipt.json"
+            shutil.copyfile(owner_receipt,out/"owner-receipt.json")
+            r["owner_receipt_sha256"]=digest(owner_receipt)
             db.execute("CHECKPOINT")
+            shutil.rmtree(work/"owner-stage")
             r["stage_seconds"]["closure"]=round(time.monotonic()-t,3)
             r["last_verified_stage"]="relation_closure"
             print(json.dumps(r["topology"]),flush=True)
             t=time.monotonic()
             r["quarantine_impact"]=quarantine_impact(db,archive,out)
             from partition_export import export_all
-            r["output"]=export_all(db,out)
+            r["output"]=export_all(db,out,cell_stage=cell_stage)
             r["stage_seconds"]["export"]=round(time.monotonic()-t,3)
             r["last_verified_stage"]="tile_export"
         require(digest(source)==DB_SHA,"canonical changed")
@@ -415,4 +458,11 @@ def run(archive,boundary,work):
 if __name__=="__main__":
     p=argparse.ArgumentParser()
     p.add_argument("archive",type=Path);p.add_argument("boundary",type=Path);p.add_argument("work",type=Path)
-    a=p.parse_args();run(a.archive.resolve(),a.boundary.resolve(),a.work.resolve())
+    p.add_argument("--stage",choices=("classify","resume"),required=True)
+    p.add_argument("--producer-commit",required=True)
+    p.add_argument("--checkpoint",type=Path)
+    p.add_argument("--trusted-sha")
+    a=p.parse_args()
+    run(a.archive.resolve(),a.boundary.resolve(),a.work.resolve(),stage=a.stage,
+        producer_commit=a.producer_commit,checkpoint=a.checkpoint.resolve() if a.checkpoint else None,
+        trusted_sha=a.trusted_sha)

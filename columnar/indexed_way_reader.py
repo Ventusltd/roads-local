@@ -32,22 +32,35 @@ def indexed_rows(db,path,ways,refs,stats,budget=40000,block=8192,floor=5*1024**3
         require((stats["masks_staged"],stats["refs_staged"])==(ways,refs),"staging counts")
         require(s.execute("SELECT sum(refs) FROM masks").fetchone()[0]==refs,"mask reference sum")
         require(s.execute("SELECT 1 FROM refs r LEFT JOIN masks m ON r.way_id=m.way_id WHERE m.way_id IS NULL LIMIT 1").fetchone() is None,"orphan way")
-        stats["plan"]=s.execute("EXPLAIN QUERY PLAN "+STAGED_SQL,(0,2**63-1)).fetchall()
-        total=seen=groups=0
-        for lo,hi,n in batches(s.execute("SELECT way_id,refs FROM masks ORDER BY way_id"),budget):
-            space();groups+=1;got=0;last=None;seq=0;expected=0
-            for row in s.execute(STAGED_SQL,(lo,hi)):
-                way,ordinal,node=row[:3]
-                if way!=last:
-                    if last is not None:require(seq==expected and way>last,"per-way count/order")
-                    expected=s.execute("SELECT refs FROM masks WHERE way_id=?",(way,)).fetchone()[0]
-                    last=way;seq=0;seen+=1
-                require(ordinal==seq and node>0,"canonical ordinal/node")
-                seq+=1;got+=1
-                if got%block==0:space()
-                yield row
-            require(last is not None and seq==expected and got==n,"complete batch accounting")
-            total+=got
-        require((seen,total)==(ways,refs),"stream accounting")
-        stats.update(groups=groups,rows=total,ways=seen,staged_bytes=path.stat().st_size)
+        yield from stream_prepared(s,path,ways,refs,stats,budget,block,floor)
+    finally:s.close()
+
+def stream_prepared(s,path,ways,refs,stats,budget=40000,block=8192,floor=5*1024**3):
+    def space():require(shutil.disk_usage(path.parent).free>floor,"staging disk headroom")
+    stats["plan"]=s.execute("EXPLAIN QUERY PLAN "+STAGED_SQL,(0,2**63-1)).fetchall()
+    total=seen=groups=0
+    for lo,hi,n in batches(s.execute("SELECT way_id,refs FROM masks ORDER BY way_id"),budget):
+        space();groups+=1;got=0;last=None;seq=0;expected=0
+        for row in s.execute(STAGED_SQL,(lo,hi)):
+            way,ordinal,node=row[:3]
+            if way!=last:
+                if last is not None:require(seq==expected and way>last,"per-way count/order")
+                expected=s.execute("SELECT refs FROM masks WHERE way_id=?",(way,)).fetchone()[0]
+                last=way;seq=0;seen+=1
+            require(ordinal==seq and node>0,"canonical ordinal/node")
+            seq+=1;got+=1
+            if got%block==0:space()
+            yield row
+        require(last is not None and seq==expected and got==n,"complete batch accounting")
+        total+=got
+    require((seen,total)==(ways,refs),"stream accounting")
+    stats.update(groups=groups,rows=total,ways=seen,staged_bytes=path.stat().st_size)
+
+def prepared_rows(path,ways,refs,stats,budget=40000,block=8192,floor=5*1024**3):
+    require(path.is_file() and budget>0 and block>0,"prepared stage bounds")
+    s=sqlite3.connect(path)
+    try:
+        s.executescript("PRAGMA query_only=ON; PRAGMA temp_store=FILE; PRAGMA cache_size=-8192;")
+        require(s.execute("SELECT count(*),sum(refs) FROM masks").fetchone()==(ways,refs),"prepared stage totals")
+        yield from stream_prepared(s,path,ways,refs,stats,budget,block,floor)
     finally:s.close()
