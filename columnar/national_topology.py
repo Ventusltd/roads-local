@@ -221,17 +221,11 @@ def way_index(db,work,geoms):
     raw=work/"way_geo.csv"
     with raw.open("w",newline="") as f:
         emit=csv.writer(f).writerow
-        cursor=db.execute("""SELECT w.way_id,w.ordinal,w.node_id,a.lon_e7,a.lat_e7,
-             a.gb_x_mm,a.gb_y_mm,a.itm_x_mm,a.itm_y_mm,m.mask
-             FROM src.way_nodes w JOIN assigned a ON w.node_id=a.id
-             JOIN way_masks m ON m.way_id=w.way_id ORDER BY w.way_id,w.ordinal""")
-        def rows():
-            while True:
-                b=cursor.fetchmany(BATCH)
-                if not b:return
-                require(shutil.disk_usage(work).free>FLOOR,"way index disk headroom")
-                yield from b
-        stats=stream_way_cells(rows(),emit,geoms)
+        from indexed_way_reader import indexed_rows
+        staging={}
+        stats=stream_way_cells(indexed_rows(db,work/"way-lookup.sqlite",
+            COUNTS["ways"],COUNTS["way_nodes"],staging,floor=FLOOR),emit,geoms)
+        stats["indexed_processing"]=staging
     require((stats["ways"],stats["references"])==(COUNTS["ways"],COUNTS["way_nodes"]),"way/ref count")
     db.execute("""CREATE TABLE way_geo AS SELECT * FROM read_csv(?,header=false,
       columns={'crs':'UTINYINT','i':'INTEGER','j':'INTEGER','id':'BIGINT'},auto_detect=false,strict_mode=true)""",[str(raw)])
